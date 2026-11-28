@@ -77,6 +77,7 @@
 #define PRIO_NET      3       // la del chip WiFi y la de lwIP son 4 (ver lwipopts.h)
 #define PRIO_MONITOR  1
 #define STACK_TASK    1024    // palabras de 4 bytes (printf con floats)
+#define ASYNC_CONTEXT_STACK_WORDS 1024   // tarea del chip WiFi (async_context del SDK)
 
 typedef struct {
     float x;      // m
@@ -366,6 +367,9 @@ static bool wifi_init_core0(void) {
     static async_context_freertos_t ctx;
     async_context_freertos_config_t cfg = async_context_freertos_default_config();
     cfg.task_core_id = 0;
+    // La pila por omisión (configMINIMAL_STACK_SIZE) quedaba con solo 47 palabras libres
+    // en la primera prueba (28/11).
+    cfg.task_stack_size = ASYNC_CONTEXT_STACK_WORDS;
     if (!async_context_freertos_init(&ctx, &cfg)) return false;
     cyw43_arch_set_async_context(&ctx.core);
     if (cyw43_arch_init()) return false;
