@@ -2,11 +2,14 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include "pico/stdlib.h"
-#include "pico/multicore.h"
-#include "pico/util/queue.h"
+#include "FreeRTOS.h"
+#include "queue.h"
+#include "semphr.h"
+#include "task.h"
 #include "mcp2515.h"
 #include "lp_can.h"
 #include "obstacle.h"
+#include "rtos_stats.h"
 
 #define POSE_QUEUE_LEN   8
 #define LOG_QUEUE_LEN    32
@@ -17,6 +20,18 @@
 #define NO_POSE_MS       1000   // sin pose por más de esto: avisar y mostrar errores CAN
 #define MAX_FRAMES       4      // por pasada: si MISO quedara en alto (módulo sin energía)
                                 // READ STATUS diría siempre "hay mensaje"
+#define ALERT_PERIOD_MS  10     // periodo de la tarea obstacle (intermitentes y buzzer)
+
+// Tareas del núcleo 1. obstacle tiene la prioridad más alta para que nada alargue los
+// pulsos IR de su medición (~7 ms cada OBST_PERIOD_MS); log la más baja: imprime solo
+// cuando el núcleo 1 no tiene otra cosa que hacer.
+#define PRIO_OBSTACLE    4
+#define PRIO_CAN         3
+#define PRIO_LOG         1
+#define STACK_CAN        1024   // palabras de 4 bytes (printf de los errores CAN)
+#define STACK_OBSTACLE   512
+#define STACK_LOG        1024   // printf con floats
+#define CORE1            (1u << 1)
 
 typedef enum { LOG_TEXT, LOG_SAMPLE } log_kind_t;
 
@@ -28,26 +43,33 @@ typedef struct {
     };
 } log_msg_t;
 
-static queue_t pose_q;   // núcleo 1 -> núcleo 0
-static queue_t log_q;    // núcleo 0 -> núcleo 1
-static queue_t goto_q;   // núcleo 1 -> núcleo 0, uint8_t del WP_GOTO
-static queue_t tx_q;     // núcleo 0 -> núcleo 1, can_frame_t a enviar
+static QueueHandle_t pose_q;   // tarea can -> tarea control
+static QueueHandle_t log_q;    // tarea control -> tarea log
+static QueueHandle_t goto_q;   // tarea can -> tarea control, uint8_t del WP_GOTO
+static QueueHandle_t tx_q;     // tarea control -> tarea can, can_frame_t a enviar
+// SPI0 lo usan dos tareas del núcleo 1: can (MCP2515) y obstacle (LEDs RGB). El mutex
+// evita que una interrumpa a la otra a media transacción (con herencia de prioridad).
+static SemaphoreHandle_t spi_mutex;
+static TaskHandle_t can_task;
 
-// Cada contador lo escribe un solo núcleo; el otro solo lo lee (lectura de 32 bits atómica).
-static volatile uint32_t pose_overflow;   // escribe el núcleo 1
-static uint32_t pose_replaced;            // escribe el núcleo 0
-static uint32_t log_dropped;              // escribe el núcleo 0
-// Obstáculo al frente: el núcleo 1 mide y avisa; el núcleo 0 decide si frena y
-// prende la alerta (solo durante un recorrido). Variables de un byte, un solo escritor.
-static volatile uint8_t front_level;      // escribe el núcleo 1
-static volatile bool obstacle;            // escribe el núcleo 1
-static volatile bool alert_on;            // escribe el núcleo 0
+static exec_time_t et_can = EXEC_TIME("can"), et_obst = EXEC_TIME("obstaculo"),
+                   et_log = EXEC_TIME("log");
+
+// Cada contador lo escribe una sola tarea; las demás solo lo leen (lectura de 32 bits atómica).
+static volatile uint32_t pose_overflow;   // escribe can
+static uint32_t pose_replaced;            // escribe control
+static uint32_t log_dropped;              // escribe control
+// Obstáculo al frente: obstacle mide y avisa; control decide si frena y prende la
+// alerta (solo durante un recorrido). Variables de un byte, un solo escritor.
+static volatile uint8_t front_level;      // escribe obstacle
+static volatile bool obstacle;            // escribe obstacle
+static volatile bool alert_on;            // escribe control
 
 // ---------------------------------------------------------------- núcleo 0 ----
 
 bool comm_take_pose(pose_msg_t *out) {
     int n = 0;
-    while (queue_try_remove(&pose_q, out)) n++;
+    while (xQueueReceive(pose_q, out, 0) == pdTRUE) n++;
     if (n > 1) pose_replaced += n - 1;
     return n > 0;
 }
@@ -64,17 +86,18 @@ void comm_set_alert(bool on) { alert_on = on; }
 
 bool comm_take_goto(uint8_t *waypoint) {
     bool got = false;
-    while (queue_try_remove(&goto_q, waypoint)) got = true;   // solo cuenta el último
+    while (xQueueReceive(goto_q, waypoint, 0) == pdTRUE) got = true;   // solo cuenta el último
     return got;
 }
 
 void comm_send_status(wp_state_t state, uint8_t waypoint) {
     can_frame_t frame = wp_status_frame(state, waypoint);
-    if (!queue_try_add(&tx_q, &frame)) log_printf("# WP_STATUS descartado: cola CAN llena\n");
+    if (xQueueSend(tx_q, &frame, 0) != pdTRUE) log_printf("# WP_STATUS descartado: cola CAN llena\n");
+    else xTaskNotifyGive(can_task);               // despierta a can para enviarlo ya
 }
 
 static void log_push(const log_msg_t *m) {
-    if (!queue_try_add(&log_q, m)) log_dropped++;
+    if (xQueueSend(log_q, m, 0) != pdTRUE) log_dropped++;
 }
 
 void log_printf(const char *fmt, ...) {
@@ -95,12 +118,18 @@ void log_sample(const lap_sample_t *s) {
 
 static const mcp2515_pins_t PINS = MCP2515_PINS_ZUMO;
 
-// La interrupción solo anota la hora: el SPI se usa únicamente desde el lazo del
-// núcleo 1, así nunca hay dos accesos al MCP2515 a la vez.
+static void spi_lock(void) { xSemaphoreTake(spi_mutex, portMAX_DELAY); }
+static void spi_unlock(void) { xSemaphoreGive(spi_mutex); }
+
+// La interrupción solo anota la hora y despierta a la tarea can (notificación): el SPI
+// se usa únicamente desde las tareas, así nunca hay dos accesos al MCP2515 a la vez.
 static volatile uint32_t irq_t_us;
 static void on_can_irq(uint gpio, uint32_t events) {
     (void)gpio; (void)events;
     irq_t_us = time_us_32();
+    BaseType_t woken = pdFALSE;
+    vTaskNotifyGiveFromISR(can_task, &woken);
+    portYIELD_FROM_ISR(woken);
 }
 
 static void print_can_errors(void) {
@@ -113,11 +142,11 @@ static void print_can_errors(void) {
 }
 
 static void push_pose(const pose_msg_t *m) {
-    // Cola llena (el núcleo 0 no ha leído): se tira la más vieja, nunca la nueva.
-    if (!queue_try_add(&pose_q, m)) {
+    // Cola llena (control no ha leído): se tira la más vieja, nunca la nueva.
+    if (xQueueSend(pose_q, m, 0) != pdTRUE) {
         pose_msg_t old;
-        if (queue_try_remove(&pose_q, &old)) pose_overflow++;
-        queue_try_add(&pose_q, m);
+        if (xQueueReceive(pose_q, &old, 0) == pdTRUE) pose_overflow++;
+        xQueueSend(pose_q, m, 0);
     }
 }
 
@@ -133,32 +162,34 @@ static bool read_frames(void) {
         pose_msg_t m = { .t_us = t };
         uint8_t wp;
         if (lp_decode(&rx, &m.pose)) { push_pose(&m); got = true; }
-        else if (wp_goto_decode(&rx, &wp) && !queue_try_add(&goto_q, &wp))
+        else if (wp_goto_decode(&rx, &wp) && xQueueSend(goto_q, &wp, 0) != pdTRUE)
             printf("# WP_GOTO %u descartado: cola llena\n", wp);
     }
     return got;
 }
 
-static void print_log(const log_msg_t *m) {
-    if (m->kind == LOG_TEXT) { fputs(m->text, stdout); return; }
-    const lap_sample_t *s = &m->sample;
-    printf("L,%lu,%.3f,%.3f,%.1f,%d,%.2f,%.0f,%.3f,%.3f\n",
-           (unsigned long)s->t_ms, s->pose.x, s->pose.y, s->pose.theta * 57.2958f,
-           s->seg, s->t, s->e_y * 1000.0f, s->v_left, s->v_right);
-}
-
-static void core1_main(void) {
-    obstacle_init();
+// Tarea can: dueña del MCP2515. Duerme hasta que la interrupción INT avisa que llegó
+// un mensaje, control pide enviar un WP_STATUS o pasan CHECK_PERIOD_MS.
+static void can_task_fn(void *arg) {
+    (void)arg;
     // En la PCB el MCP2515 se alimenta de VSW: con el switch del Zumo en OFF no
     // responde, así que el arranque se reintenta cada CHECK_PERIOD_MS.
+    spi_lock();
     bool can_ready = mcp2515_start();
+    spi_unlock();
     if (!can_ready)
         printf("MCP2515 no responde: revisar switch del Zumo en ON (alimenta la PCB) y el header SPI\n");
     gpio_set_irq_enabled_with_callback(PINS.irq, GPIO_IRQ_EDGE_FALL, true, on_can_irq);
 
-    uint32_t last_pose_ms = 0, last_check_ms = 0, last_obst_ms = 0;
+    uint32_t last_pose_ms = 0, last_check_ms = 0;
     while (true) {
+        // Si INT sigue en bajo quedan mensajes (más de MAX_FRAMES o uno que llegó durante
+        // la lectura, sin flanco nuevo): se vuelve a leer en el siguiente tick.
+        bool pending = can_ready && !gpio_get(PINS.irq);
+        ulTaskNotifyTake(pdTRUE, pending ? 1 : pdMS_TO_TICKS(CHECK_PERIOD_MS));
+        exec_begin(&et_can);
         uint32_t now = to_ms_since_boot(get_absolute_time());
+        spi_lock();
         if (can_ready && !gpio_get(PINS.irq) && read_frames()) last_pose_ms = now;
 
         if (now - last_check_ms >= CHECK_PERIOD_MS) {
@@ -178,28 +209,72 @@ static void core1_main(void) {
             }
         }
 
-        if (now - last_obst_ms >= OBST_PERIOD_MS) {
-            last_obst_ms = now;
+        can_frame_t tx;
+        while (xQueueReceive(tx_q, &tx, 0) == pdTRUE)
+            if (!(can_ready && mcp2515_send_message(&tx)))
+                printf("# CAN 0x%03lX sin ACK de la Pico\n", (unsigned long)tx.id);
+        spi_unlock();
+        exec_end(&et_can);
+    }
+}
+
+// Tarea obstacle: cada ALERT_PERIOD_MS actualiza intermitentes y buzzer y, cada
+// OBST_PERIOD_MS, mide el sensor del frente.
+static void obstacle_task_fn(void *arg) {
+    (void)arg;
+    spi_lock();
+    obstacle_init();                   // escribe los LEDs RGB por SPI0
+    spi_unlock();
+    TickType_t wake = xTaskGetTickCount();
+    int ticks = 0;
+    while (true) {
+        uint32_t now = to_ms_since_boot(get_absolute_time());
+        if (++ticks >= OBST_PERIOD_MS / ALERT_PERIOD_MS) {
+            ticks = 0;
+            exec_begin(&et_obst);
             front_level = obstacle_front_level();
             obstacle = obstacle_detect(front_level, now);
+            exec_end(&et_obst);
         }
+        spi_lock();
         obstacle_alert(alert_on, now);
+        spi_unlock();
+        xTaskDelayUntil(&wake, pdMS_TO_TICKS(ALERT_PERIOD_MS));
+    }
+}
 
-        can_frame_t tx;
-        if (queue_try_remove(&tx_q, &tx) && !(can_ready && mcp2515_send_message(&tx)))
-            printf("# CAN 0x%03lX sin ACK de la Pico\n", (unsigned long)tx.id);
+static void print_log(const log_msg_t *m) {
+    if (m->kind == LOG_TEXT) { fputs(m->text, stdout); return; }
+    const lap_sample_t *s = &m->sample;
+    printf("L,%lu,%.3f,%.3f,%.1f,%d,%.2f,%.0f,%.3f,%.3f\n",
+           (unsigned long)s->t_ms, s->pose.x, s->pose.y, s->pose.theta * 57.2958f,
+           s->seg, s->t, s->e_y * 1000.0f, s->v_left, s->v_right);
+}
 
-        log_msg_t m;
-        if (queue_try_remove(&log_q, &m)) print_log(&m);
-        else sleep_us(500);
+// Tarea log: única que escribe la telemetría al serial USB; duerme hasta que llega
+// un mensaje a la cola.
+static void log_task_fn(void *arg) {
+    (void)arg;
+    log_msg_t m;
+    while (true) {
+        xQueueReceive(log_q, &m, portMAX_DELAY);
+        exec_begin(&et_log);
+        print_log(&m);
+        exec_end(&et_log);
     }
 }
 
 void comm_start(void) {
-    queue_init(&pose_q, sizeof(pose_msg_t), POSE_QUEUE_LEN);
-    queue_init(&log_q, sizeof(log_msg_t), LOG_QUEUE_LEN);
-    queue_init(&goto_q, sizeof(uint8_t), GOTO_QUEUE_LEN);
-    queue_init(&tx_q, sizeof(can_frame_t), TX_QUEUE_LEN);
+    pose_q = xQueueCreate(POSE_QUEUE_LEN, sizeof(pose_msg_t));
+    log_q = xQueueCreate(LOG_QUEUE_LEN, sizeof(log_msg_t));
+    goto_q = xQueueCreate(GOTO_QUEUE_LEN, sizeof(uint8_t));
+    tx_q = xQueueCreate(TX_QUEUE_LEN, sizeof(can_frame_t));
+    spi_mutex = xSemaphoreCreateMutex();
     mcp2515_init(PINS);
-    multicore_launch_core1(core1_main);
+    exec_register(&et_can);
+    exec_register(&et_obst);
+    exec_register(&et_log);
+    xTaskCreateAffinitySet(can_task_fn, "can", STACK_CAN, NULL, PRIO_CAN, CORE1, &can_task);
+    xTaskCreateAffinitySet(obstacle_task_fn, "obstacle", STACK_OBSTACLE, NULL, PRIO_OBSTACLE, CORE1, NULL);
+    xTaskCreateAffinitySet(log_task_fn, "log", STACK_LOG, NULL, PRIO_LOG, CORE1, NULL);
 }

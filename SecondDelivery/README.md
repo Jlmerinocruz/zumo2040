@@ -47,7 +47,7 @@ GUI (PC) <--UDP "ESTADO e n"--------- Pico 2 W <--CAN 0x111 WP_STATUS-- Zumo
 | 0x111 | WP_STATUS | Zumo → Pico 2 W | 2 | estado: 0 en espera, 1 en camino, 2 llegó, 3 rechazado (sin pose o a más de 10 cm de la pista), 4 detenido (alto, botón B o sin pose), 5 obstáculo al frente (sigue al quitarlo) | destino 1–14 |
 
 - `ZumoWaypointFollower/goto_wp.c`: ubica al Zumo en su tramo y arma la ruta hasta el destino (C portable).
-- Multinúcleo: en el Zumo el núcleo 1 recibe el WP_GOTO y lo pasa al núcleo 0 por una cola; el WP_STATUS va del núcleo 0 al 1 por otra cola y lo envía el núcleo 1 (dueño único del SPI). En la Pico, el núcleo 0 recibe el UDP y encola el comando; el núcleo 1 lo manda por CAN, lee el WP_STATUS y devuelve el texto por una cola para que el núcleo 0 lo mande por UDP.
+- Multinúcleo (FreeRTOS): en el Zumo la tarea `can` (núcleo 1) recibe el WP_GOTO y lo pasa a la tarea `control` (núcleo 0) por una cola; el WP_STATUS va de `control` a `can` por otra cola y lo envía `can` (dueña del MCP2515). En la Pico, el callback UDP (tarea `tcpip_thread`, núcleo 0) encola el comando; la tarea `can` (núcleo 1) lo manda por CAN, lee el WP_STATUS y devuelve el texto por una cola para que la tarea `net` (núcleo 0) lo mande por UDP.
 - `ZumoWaypointFollower/main.c`, `on_arrival()`: **lo que hace al llegar está pendiente de definir**; por ahora imprime `# LLEGO a Pn` y parpadea el LED amarillo.
 - Un `GOTO` nuevo o `STOP` interrumpe cualquier recorrido, también la vuelta del botón A. Con un `GOTO` nuevo vuelve a planear desde donde quedó.
 
@@ -62,7 +62,7 @@ GUI (PC) <--UDP "ESTADO e n"--------- Pico 2 W <--CAN 0x111 WP_STATUS-- Zumo
 Durante un recorrido (vuelta con A o GOTO de la GUI), si el sensor de proximidad IR del frente ve algo a ~10–15 cm, el Zumo frena, prende los LEDs RGB del frente (D y F) en ámbar como intermitentes y pita con el buzzer; manda `WP_STATUS` 5 y la GUI lo muestra. Cuando el obstáculo se quita (500 ms sin verlo) sigue la ruta con la siguiente pose de la cámara. No lo rodea.
 
 - **Cómo mide:** los LEDs IR del frente se prenden con 6 brillos (pulsos de 56 kHz) y se cuenta con cuántos el TSSP770 del frente ve el reflejo: nivel 0 = nada, 6 = muy cerca. Frena con 2 lecturas seguidas (cada 50 ms) en `OBST_STOP_LEVEL` o más.
-- **Núcleo 1:** mide el sensor y maneja intermitentes y buzzer, porque los LEDs RGB comparten SPI0 y GP3 con el MCP2515; tras cada escritura a los LEDs se repone la configuración del SPI del CAN. El núcleo 0 solo lee la bandera de obstáculo y decide frenar.
+- **Tarea `obstacle` (núcleo 1):** mide el sensor y maneja intermitentes y buzzer. Los LEDs RGB comparten SPI0 y GP3 con el MCP2515, así que se turna el SPI con la tarea `can` mediante un mutex y, tras cada escritura a los LEDs, repone la configuración del SPI del CAN. La tarea `control` solo lee la bandera de obstáculo y decide frenar.
 - **Calibrar (`OBST_STOP_LEVEL` en `obstacle.h`, ahora 6: con 5 frenaba demasiado lejos en la prueba del 26/11):** con el Zumo en reposo el serial imprime `frente: nivel N de 6` cada vez que cambia. Poner un objeto a 12 cm y usar ese N.
 
 ## Cómo funciona el seguidor (`follower.c`)
@@ -78,19 +78,32 @@ Durante un recorrido (vuelta con A o GOTO de la GUI), si el sensor de proximidad
 6. **Ganancias medidas con la cámara:** el Zumo no hace lo que se le manda. En las vueltas del 17/11 avanzaba ~1.3 veces la v mandada en rectas y giraba solo ~0.3 veces la ω mandada en los arcos, por eso se abría 15–25 mm hacia afuera en **todos** los arcos. Se compara lo que avanzó y giró (cámara) contra lo que se mandó a las orugas (desplazado por el retardo) y se ajustan g_v y g_ω con un cociente de sumas con olvido. Los intervalos entre poses se juntan hasta tener ~1 cm o ~0.1 rad mandados, porque las poses llegan en grupos y un intervalo suelto no cuadra con su comando. g_ω solo se ajusta en los arcos y no baja de 0.25. La diferencia entre orugas se limita a 0.4 m/s (`diff_max`): con las orugas en ±0.6 m/s, en la vuelta 6 del 25/11 el Zumo pivoteaba en zigzag en los arcos. El comando a las orugas es v/g_v y ω/g_ω. Al terminar la vuelta se imprimen los valores medidos. `ADAPT_GAINS` en `main.c` lo apaga.
 7. Se detiene al cerrar la vuelta en P14. Si pasan 800 ms sin pose se pausa, y si pasan 3 s termina.
 
-## Reparto entre núcleos (multinúcleo)
+## Reparto entre núcleos (FreeRTOS SMP)
 
-Las dos placas usan sus dos núcleos. Cada recurso tiene un solo dueño y los núcleos solo se comunican por colas `queue_t` del Pico SDK (FIFO protegidas por un spinlock de hardware, que nunca bloquean al otro núcleo).
+Las dos placas corren **FreeRTOS SMP** (un solo kernel para los dos núcleos; submódulo `FreeRTOS-Kernel/` en la raíz del repo, configuración común en `common/FreeRTOSConfig.h`). Cada tarea está fija a un núcleo con `xTaskCreateAffinitySet`, cada recurso tiene una sola tarea dueña y las tareas se comunican con colas de FreeRTOS (`xQueueSend` / `xQueueReceive` sin espera para quien envía). Las tareas que esperan datos duermen (cola, notificación desde la interrupción INT del MCP2515 o `xTaskDelayUntil`) en vez de revisar en un ciclo, así el tiempo libre de cada núcleo queda en su tarea IDLE y se puede medir.
 
-| Placa | Núcleo 0 | Núcleo 1 | Entre núcleos |
+| Placa | Núcleo 0 | Núcleo 1 | Sincronización |
 |---|---|---|---|
-| Zumo 2040 (`ZumoWaypointFollower/`) | Lazo de control (`follower.c`), motores, botones, calibración, pausa/paro por pérdida de pose | MCP2515 por SPI0 (la interrupción en INT/GP28 anota la hora de llegada de cada pose), revisión del modo CAN y toda la salida serial | Cola de poses 1→0 (el control usa solo la más reciente); cola de telemetría 0→1 (muestras `L,...` y texto) |
-| Pico 2 W (`PicoLPBridge/`) | WiFi/lwIP, parseo del JSON, LED, watchdog y resumen cada 2 s | MCP2515: envío por CAN con su espera de ACK e impresión de cada pose | Cola de poses 0→1; contadores con un solo escritor cada uno |
+| Zumo 2040 (`ZumoWaypointFollower/`) | `control` (prio 5): lazo de control (`follower.c`), motores, botones, calibración, pausa/paro por pérdida de pose | `obstacle` (prio 4, cada 10 ms): sensor del frente cada 50 ms, intermitentes y buzzer · `can` (prio 3): MCP2515, despierta con la interrupción de INT/GP28 (que anota la hora de llegada de cada pose) · `log` (prio 1): toda la salida serial | Colas `can`→`control` (poses, WP_GOTO), `control`→`can` (WP_STATUS) y `control`→`log` (muestras `L,...` y texto); **mutex** de SPI0 entre `can` y `obstacle` (LEDs RGB); notificaciones de tarea desde la interrupción |
+| Pico 2 W (`PicoLPBridge/`) | Tareas del SDK: chip WiFi (`async_context`) y lwIP (`tcpip_thread`, donde se parsea el JSON) · `net` (prio 3): conexión, suscripción y respuestas a la GUI · `monitor` (prio 1, cada 10 ms): LED, watchdog, resumen cada 2 s y tiempos cada 10 s | `can` (prio 4): envío por CAN con su espera de ACK e impresión de cada pose; despierta con una notificación (pose o WP_GOTO) o con INT/GP20 (WP_STATUS) | Colas `tcpip_thread`→`can` (poses, WP_GOTO) y `can`→`net` (texto para la GUI); lwIP fuera de su tarea solo entre `cyw43_arch_lwip_begin()`/`end()` |
+
+### Tiempos de ejecución y eficiencia (`common/rtos_stats.c`)
+
+FreeRTOS cuenta, con el timer de 1 µs, cuánto ocupó cada tarea su núcleo (`configGENERATE_RUN_TIME_STATS`). Además cada trabajo importante mide cuánto tarda cada pasada y cada cuánto se ejecuta (`exec_begin`/`exec_end`). El **Zumo** lo imprime al terminar o detener un recorrido (cubre solo ese recorrido); la **Pico 2 W**, cada 10 s. Formato CSV para pegarlo en el reporte:
+
+```
+T,tarea,nucleo,prioridad,cpu_%,pila_libre_palabras    % de un núcleo que usó cada tarea (IDLE = lo que sobra)
+C,nucleo_N,uso_%,…                                    suma de las tareas fijas a ese núcleo
+E,trabajo,n,prom_us,max_us,periodo_prom_us,periodo_max_us
+```
+
+Trabajos medidos (`E,...`): Zumo `control_pose` (seguidor con cada pose nueva), `control_tick` (seguidor entre poses), `can` (cada vez que despierta la tarea), `obstaculo` (lectura del sensor, ~7 ms) y `log` (un `printf`); Pico 2 W `udp_json` (copiar y parsear un paquete de la cámara) y `can_pose` (mandar una pose por CAN con su ACK e imprimirla). Con eso se puede comparar contra la versión anterior (`multicore_launch_core1`): ya no hay ciclos de espera activa, así que el uso de cada núcleo es solo el trabajo real.
 
 Detalles:
-- **Zumo:** un `printf` por USB o una espera del SPI ya no pueden retrasar el comando a los motores. El programa corre desde RAM (`copy_to_ram`): leer el botón B desconecta un instante la flash (comparte pin con su CS) y el otro núcleo no puede estar ejecutando desde ella en ese momento.
-- **Zumo:** al terminar o detener una vuelta imprime la evidencia para la prueba de integración multinúcleo: `# nucleo 0: … calculo max … us, edad de la pose al usarla prom … ms / max … ms` y `# colas: … poses reemplazadas …, … mensajes de log perdidos`.
-- **Pico 2 W:** el chip WiFi y lwIP solo se usan desde el núcleo 0. El watchdog (3 s) solo se alimenta si el núcleo 1 también avanza, así que se reinicia si cualquiera de los dos se cuelga.
+- **Zumo:** un `printf` por USB o una espera del SPI no pueden retrasar el comando a los motores: están en otro núcleo. `obstacle` tiene la prioridad más alta del núcleo 1 para que ninguna otra tarea alargue los pulsos IR de su medición. El programa corre desde RAM (`copy_to_ram`): leer el botón B desconecta un instante la flash (comparte pin con su CS) y el otro núcleo no puede estar ejecutando desde ella en ese momento.
+- **Zumo:** al terminar o detener una vuelta imprime, además de los tiempos, `# nucleo 0: … actualizaciones, edad de la pose al usarla prom … ms / max … ms` y `# colas: … poses reemplazadas …, … mensajes de log perdidos`.
+- **Pico 2 W:** el WiFi y lwIP corren en tareas del SDK que se fijan al núcleo 0. El watchdog (3 s) se activa cuando el chip WiFi ya arrancó y solo se alimenta si `can` y `net` siguen despertando, así que se reinicia si se cuelga cualquiera de los dos núcleos.
+- Las esperas cortas de un código que ya existía (`sleep_us` de los pulsos IR, 1 ms del MCP2515) siguen siendo activas; `sleep_ms` de 2 ms o más cede el núcleo (`configSUPPORT_PICO_TIME_INTEROP`).
 - **MCP2515:** lectura y escritura de cada mensaje en una sola transacción SPI (`READ RX BUFFER` / `LOAD TX BUFFER`) y rollover de RXB0 a RXB1, para no perder poses cuando llegan en ráfaga.
 
 ## Uso
@@ -162,7 +175,8 @@ Lo que no modela el simulador: que la cámara deje de ver el marcador por imagen
 - [x] Formato CAN de la Pico 2 W (reporte Wireless): `LP_POSE`, ID 0x100, DLC 6, **big-endian**, x/y en mm y ángulo en **décimas** de grado. Se probó `lp_decode()` con los mensajes reales del reporte.
 - [x] PCB fabricada, corregida (bus SPI compartido) y validada: SPI de cada micro en loopback y CAN Pico↔Zumo 10/10 en las dos direcciones, también solo con pilas.
 - [ ] Parte A: fotos de las dos caras de la PCB y de los cortes, Zumo con PCB y marcador (foto) y video de los 50 cm (`ZumoPartA50cm/`).
-- [x] Probar la versión multinúcleo en el laboratorio (Pico 2 W y Zumo): las vueltas 6–8 ya corrieron con ella. Falta copiar las líneas `# nucleo 0` y `# colas` al reporte.
+- [x] Probar la versión multinúcleo en el laboratorio (Pico 2 W y Zumo): las vueltas 6–8 ya corrieron con ella (antes de FreeRTOS).
+- [ ] **Versión con FreeRTOS (Pico 2 W y Zumo):** compila sin advertencias pero no se ha cargado. Probar en el lab: conexión WiFi y LED, GUI (GOTO, Alto, ESTADO), obstáculos y una vuelta a 0.15 / 0.10 m/s, que debe seguir en ~51 s. Copiar al reporte las líneas `T,`, `C,` y `E,` y las de `# nucleo 0` y `# colas`.
 - [ ] Medir VCC_CAN con pilas, con el Zumo quieto y con motores andando (para el reporte).
 - [ ] Calibración con el botón B → `MOTOR_K`, `MOTOR_DEAD`, `WHEEL_BASE` y `CAM_LATENCY`.
 - [ ] Vueltas en pista a 0.15 / 0.10 m/s (parte D): 3 tiempos, video y gráfica medida.

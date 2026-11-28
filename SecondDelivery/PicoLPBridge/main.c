@@ -12,15 +12,19 @@
 //   CAN WP_STATUS ID 0x111 DLC 2 (estado, waypoint) -> UDP "ESTADO e n" a la GUI
 //     (la dirección que mandó el último comando).
 //
-// Reparto entre núcleos:
-//   núcleo 0: WiFi y lwIP (cyw43_arch_poll), parseo del JSON, LED y watchdog. El chip
-//             WiFi y lwIP solo se usan desde este núcleo (no son seguros entre núcleos).
-//   núcleo 1: MCP2515 (envío por CAN con su espera de ACK de hasta 10 ms) e impresión
-//             de cada pose enviada. Así el ACK y el printf no detienen la recepción WiFi.
-// Sincronización: colas queue_t (spinlock de hardware). Del núcleo 0 al 1 van las poses
-// y los WP_GOTO de la GUI; del 1 al 0, las respuestas para la GUI (texto) que solo el
-// núcleo 0 puede mandar por UDP. Los contadores los escribe un solo núcleo y el otro solo los lee.
-// El watchdog (3 s) solo se alimenta si los dos núcleos siguen vivos.
+// Reparto entre núcleos, con FreeRTOS SMP (cada tarea fija a un núcleo):
+//   núcleo 0: WiFi y lwIP. Tareas del SDK: la del chip WiFi (async_context, "cyw43") y
+//             la de lwIP ("tcpip_thread", donde corren los callbacks UDP y el parseo del
+//             JSON). Tareas propias: net (conexión, suscripción y respuestas a la GUI)
+//             y monitor (LED, watchdog, resumen cada 2 s y tiempos cada 10 s).
+//   núcleo 1: tarea can, única dueña del MCP2515 (envío con su espera de ACK de hasta
+//             10 ms e impresión de cada pose). Así el ACK y el printf no detienen la
+//             recepción WiFi. Duerme hasta que le llega trabajo (notificación de tarea).
+// Sincronización: colas de FreeRTOS. Del núcleo 0 al 1 van las poses y los WP_GOTO de la
+// GUI (y una notificación para despertar a can); del 1 al 0, las respuestas para la GUI
+// (texto) que manda net por UDP. lwIP se usa fuera de tcpip_thread solo entre
+// cyw43_arch_lwip_begin()/end(). Los contadores los escribe una sola tarea y las demás
+// solo los leen. El watchdog (3 s) solo se alimenta si can y net siguen vivas.
 //
 // LED de la Pico 2 W (montada en el Zumo normalmente no hay monitor serial):
 //   parpadeo rápido   = conectando al WiFi
@@ -34,13 +38,16 @@
 #include <string.h>
 #include "pico/stdlib.h"
 #include "pico/cyw43_arch.h"
-#include "pico/multicore.h"
-#include "pico/util/queue.h"
+#include "pico/async_context_freertos.h"
 #include "hardware/watchdog.h"
+#include "FreeRTOS.h"
+#include "queue.h"
+#include "task.h"
 #include "lwip/udp.h"
 #include "lwip/pbuf.h"
 #include "lwip/etharp.h"
 #include "mcp2515.h"
+#include "rtos_stats.h"
 #include "wifi_config.h"   // WIFI_SSID y WIFI_PASSWORD (copiar de wifi_config.example.h)
 
 #define TELEMETRY_PORT 5000
@@ -58,6 +65,18 @@
 #define WAYPOINT_COUNT 14
 #define GUI_QUEUE_LEN 4
 #define MAX_RX_FRAMES 4       // por pasada, como en el Zumo
+#define CAN_RETRY_MS  1000    // reintento de arranque del MCP2515
+#define ALIVE_MS      100     // can y net despiertan al menos así de seguido (watchdog)
+#define STATUS_MS     2000
+#define STATS_MS      10000   // tiempos de FreeRTOS (rtos_stats.h)
+
+// Tareas. La prioridad solo compite entre tareas del mismo núcleo.
+#define CORE0         (1u << 0)
+#define CORE1         (1u << 1)
+#define PRIO_CAN      4
+#define PRIO_NET      3       // la del chip WiFi y la de lwIP son 4 (ver lwipopts.h)
+#define PRIO_MONITOR  1
+#define STACK_TASK    1024    // palabras de 4 bytes (printf con floats)
 
 typedef struct {
     float x;      // m
@@ -66,16 +85,21 @@ typedef struct {
     uint32_t t_us; // llegada del paquete UDP (time_us_32), para medir huecos y ráfagas
 } pose_t;
 
-static queue_t pose_q;   // núcleo 0 -> núcleo 1
-static queue_t goto_q;   // núcleo 0 -> núcleo 1, byte del WP_GOTO (0 = alto)
-static queue_t reply_q;  // núcleo 1 -> núcleo 0, texto para la GUI
+static QueueHandle_t pose_q;   // tcpip_thread -> can
+static QueueHandle_t goto_q;   // tcpip_thread -> can, byte del WP_GOTO (0 = alto)
+static QueueHandle_t reply_q;  // can -> net, texto para la GUI
+static TaskHandle_t can_task;
 
 typedef struct { char text[24]; } gui_reply_t;
 
-// Contadores acumulados. Cada uno lo escribe un solo núcleo.
-static volatile uint32_t n_rx, n_nomarker;          // núcleo 0
-static volatile uint32_t n_ok, n_fail, core1_alive; // núcleo 1
-static volatile bool can_ok;                        // núcleo 1
+// Contadores acumulados. Cada uno lo escribe una sola tarea.
+static volatile uint32_t n_rx, n_nomarker;          // tcpip_thread
+static volatile uint32_t n_ok, n_fail, can_alive;   // can
+static volatile bool can_ok;                        // can
+static volatile uint32_t net_alive;                 // net
+static volatile bool net_ready;                     // net: WiFi conectado y UDP abierto
+
+static exec_time_t et_json = EXEC_TIME("udp_json"), et_pose = EXEC_TIME("can_pose");
 
 static bool get_num(const char *obj, const char *key, float *out) {
     const char *k = strstr(obj, key);
@@ -113,26 +137,31 @@ static void on_udp_packet(void *arg, struct udp_pcb *pcb, struct pbuf *p,
     (void)arg; (void)pcb; (void)addr; (void)port;
     if (p == NULL) return;
 
-    // static: el callback corre dentro de cyw43_arch_poll() y la pila del núcleo 0
-    // es chica (strtof también usa bastante); 1 KB en la pila la desbordaba.
+    // static: el callback corre en la tarea tcpip_thread (strtof usa bastante pila);
+    // 1 KB en la pila la desbordaba.
     static char json[1536];
+    exec_begin(&et_json);
     uint16_t len = pbuf_copy_partial(p, json, sizeof(json) - 1, 0);
     json[len] = '\0';
     pbuf_free(p);
 
     n_rx++;
     pose_t pose;
-    if (!parse_marker(json, &pose)) { n_nomarker++; return; }
+    bool found = parse_marker(json, &pose);
+    exec_end(&et_json);
+    if (!found) { n_nomarker++; return; }
     pose.t_us = time_us_32();
-    // Cola llena (el núcleo 1 se atrasó): se tira la pose más vieja, nunca la nueva.
-    if (!queue_try_add(&pose_q, &pose)) {
+    // Cola llena (can se atrasó): se tira la pose más vieja, nunca la nueva.
+    if (xQueueSend(pose_q, &pose, 0) != pdTRUE) {
         pose_t old;
-        queue_try_remove(&pose_q, &old);
-        queue_try_add(&pose_q, &pose);
+        xQueueReceive(pose_q, &old, 0);
+        xQueueSend(pose_q, &pose, 0);
     }
+    xTaskNotifyGive(can_task);
 }
 
-// Dirección de la GUI (la del último comando); solo la usa el núcleo 0.
+// Dirección de la GUI (la del último comando). La escribe tcpip_thread y la lee net con
+// cyw43_arch_lwip_begin() tomado, así nunca a la vez.
 static ip_addr_t gui_addr;
 static u16_t gui_port = 0;   // 0 = la GUI todavía no manda nada
 
@@ -154,21 +183,18 @@ static void on_cmd_packet(void *arg, struct udp_pcb *pcb, struct pbuf *p,
     ip_addr_copy(gui_addr, *addr);
     gui_port = port;
     uint8_t wp = (uint8_t)n;
-    if (!queue_try_add(&goto_q, &wp)) printf("GUI: cola de comandos llena, se descarta\n");
+    if (xQueueSend(goto_q, &wp, 0) != pdTRUE) printf("GUI: cola de comandos llena, se descarta\n");
+    else xTaskNotifyGive(can_task);
 }
 
-// Manda a la GUI las respuestas que dejó el núcleo 1.
-static void send_gui_replies(struct udp_pcb *pcb) {
-    gui_reply_t r;
-    while (queue_try_remove(&reply_q, &r)) {
-        if (gui_port == 0) continue;
-        size_t len = strlen(r.text);
-        struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, len, PBUF_RAM);
-        if (!p) continue;
-        memcpy(p->payload, r.text, len);
-        udp_sendto(pcb, p, &gui_addr, gui_port);
-        pbuf_free(p);
-    }
+// Manda un texto por UDP (desde net, con lwIP tomado).
+static void udp_send_text(struct udp_pcb *pcb, const char *text, const ip_addr_t *addr, u16_t port) {
+    size_t len = strlen(text);
+    struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, len, PBUF_RAM);
+    if (!p) return;
+    memcpy(p->payload, text, len);
+    udp_sendto(pcb, p, addr, port);
+    pbuf_free(p);
 }
 
 static int16_t to_fixed(float value, float scale) {
@@ -200,13 +226,13 @@ static bool send_pose(const pose_t *p) {
     return sent;
 }
 
-// ---------------------------------------------------------------- núcleo 1 ----
+// ---------------------------------------------------------- núcleo 1: can ----
 
 static void push_reply(const char *text) {
     gui_reply_t r;
     snprintf(r.text, sizeof r.text, "%s", text);
     printf("-> GUI: %s\n", r.text);
-    queue_try_add(&reply_q, &r);
+    xQueueSend(reply_q, &r, 0);
 }
 
 // WP_GOTO de la GUI hacia el Zumo; contesta si dio ACK.
@@ -230,41 +256,61 @@ static void read_status(void) {
     }
 }
 
-static void core1_main(void) {
-    mcp2515_init(MCP2515_PINS_PICO2W);
+static void on_can_irq(uint gpio, uint32_t events) {
+    (void)gpio; (void)events;
+    BaseType_t woken = pdFALSE;
+    vTaskNotifyGiveFromISR(can_task, &woken);
+    portYIELD_FROM_ISR(woken);
+}
+
+// Despierta con una pose o un WP_GOTO (notificación de tcpip_thread), con un WP_STATUS
+// del Zumo (interrupción INT del MCP2515) o cada ALIVE_MS.
+static void can_task_fn(void *arg) {
+    (void)arg;
+    const mcp2515_pins_t pins = MCP2515_PINS_PICO2W;
+    mcp2515_init(pins);
     can_ok = mcp2515_start();
     printf("MCP2515: %s\n", can_ok ? "listo" : "no responde (se reintenta cada segundo)");
+    gpio_set_irq_enabled_with_callback(pins.irq, GPIO_IRQ_EDGE_FALL, true, on_can_irq);
     uint32_t last_retry = to_ms_since_boot(get_absolute_time());
     while (true) {
-        core1_alive++;
+        // INT en bajo sin flanco nuevo = quedan mensajes: se vuelve a leer en el siguiente tick.
+        bool pending = can_ok && !gpio_get(pins.irq);
+        ulTaskNotifyTake(pdTRUE, pending ? 1 : pdMS_TO_TICKS(ALIVE_MS));
+        can_alive++;
         uint32_t now = to_ms_since_boot(get_absolute_time());
-        if (!can_ok && now - last_retry >= 1000) {
+        if (!can_ok && now - last_retry >= CAN_RETRY_MS) {
             last_retry = now;
             can_ok = mcp2515_start();
         }
         uint8_t wp;
-        if (queue_try_remove(&goto_q, &wp)) send_goto(wp);
-        if (can_ok && !gpio_get(MCP2515_PINS_PICO2W.irq)) read_status();
+        while (xQueueReceive(goto_q, &wp, 0) == pdTRUE) send_goto(wp);
+        if (can_ok && !gpio_get(pins.irq)) read_status();
         pose_t p;
-        if (!queue_try_remove(&pose_q, &p)) { sleep_ms(1); continue; }
-        if (can_ok && send_pose(&p)) n_ok++;
-        else n_fail++;
+        while (xQueueReceive(pose_q, &p, 0) == pdTRUE) {
+            exec_begin(&et_pose);
+            if (can_ok && send_pose(&p)) n_ok++;
+            else n_fail++;
+            exec_end(&et_pose);
+        }
     }
 }
 
-// ---------------------------------------------------------------- núcleo 0 ----
+// ------------------------------------------------- núcleo 0: net y monitor ----
 
 static void led(bool on) { cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, on); }
 
-// Alimenta el watchdog solo si el núcleo 1 avanzó desde la última vez: si cualquiera
+static ip_addr_t server;   // servidor de la cámara (gateway); lo escribe net antes de net_ready
+
+// Alimenta el watchdog solo si can y net avanzaron desde la última vez: si cualquiera
 // de los dos núcleos se cuelga, la Pico se reinicia sola.
 static void feed_watchdog(void) {
-    static uint32_t seen;
-    uint32_t alive = core1_alive;
-    if (alive != seen) { seen = alive; watchdog_update(); }
+    static uint32_t seen_can, seen_net;
+    uint32_t c = can_alive, n = net_alive;
+    if (c != seen_can && n != seen_net) { seen_can = c; seen_net = n; watchdog_update(); }
 }
 
-// LED según los resultados que reporta el núcleo 1.
+// LED según los resultados que reporta can.
 static void update_led(void) {
     static uint32_t seen_ok, seen_fail;
     uint32_t ok = n_ok, fail = n_fail;
@@ -273,7 +319,7 @@ static void update_led(void) {
 }
 
 // Resumen cada 2 s: sirve para medir cuántas poses por segundo manda la cámara.
-static void print_status(const ip_addr_t *server) {
+static void print_status(void) {
     static uint32_t p_rx, p_nomarker, p_ok, p_fail;
     uint32_t rx = n_rx, nomarker = n_nomarker, ok = n_ok, fail = n_fail;
     printf("# 2 s: UDP=%lu sin_marcador4=%lu CAN_ok=%lu CAN_fallo=%lu MCP2515=%s\n",
@@ -283,33 +329,60 @@ static void print_status(const ip_addr_t *server) {
     if (rx == p_rx) {
         // No llegó nada: ¿la Pico ve al servidor de la cámara?
         struct eth_addr *mac; const ip4_addr_t *ipr;
-        bool arp = etharp_find_addr(netif_list, ip_2_ip4(server), &mac, &ipr) >= 0;
+        cyw43_arch_lwip_begin();
+        bool arp = etharp_find_addr(netif_list, ip_2_ip4(&server), &mac, &ipr) >= 0;
+        cyw43_arch_lwip_end();
         printf("#   no llega UDP; ARP del servidor %s\n",
                arp ? "OK (la red funciona, revisar la camara)" : "SIN respuesta (no hay comunicacion)");
     }
     p_rx = rx; p_nomarker = nomarker; p_ok = ok; p_fail = fail;
 }
 
-int main(void) {
-    stdio_init_all();
-    bool wd_reboot = watchdog_caused_reboot();
-    sleep_ms(1500);   // tiempo para abrir el monitor serial
-    if (wd_reboot) printf("AVISO: reinicio por watchdog (el programa se habia colgado)\n");
+static void print_line(const char *line) { fputs(line, stdout); }
 
-    if (cyw43_arch_init()) {
+// Tarea monitor: watchdog y LED cada 10 ms, resumen cada 2 s y tiempos cada 10 s.
+static void monitor_task_fn(void *arg) {
+    (void)arg;
+    // Si algo se cuelga más de 3 s, la Pico se reinicia sola en vez de quedarse muerta.
+    // Se activa cuando el chip WiFi ya arrancó (cyw43_arch_init tarda en cargar su firmware).
+    while (net_alive == 0) vTaskDelay(pdMS_TO_TICKS(10));
+    watchdog_enable(3000, true);
+    TickType_t wake = xTaskGetTickCount();
+    uint32_t last_status = 0, last_stats = 0;
+    while (true) {
+        feed_watchdog();
+        if (net_ready) {
+            update_led();
+            uint32_t now = to_ms_since_boot(get_absolute_time());
+            if (now - last_status >= STATUS_MS) { last_status = now; print_status(); }
+            if (now - last_stats >= STATS_MS) { last_stats = now; rtos_stats_report(print_line); }
+        }
+        xTaskDelayUntil(&wake, pdMS_TO_TICKS(10));
+    }
+}
+
+// El chip WiFi y lwIP trabajan en tareas del SDK; aquí se fijan al núcleo 0.
+static bool wifi_init_core0(void) {
+    static async_context_freertos_t ctx;
+    async_context_freertos_config_t cfg = async_context_freertos_default_config();
+    cfg.task_core_id = 0;
+    if (!async_context_freertos_init(&ctx, &cfg)) return false;
+    cyw43_arch_set_async_context(&ctx.core);
+    if (cyw43_arch_init()) return false;
+    TaskHandle_t tcpip = xTaskGetHandle(TCPIP_THREAD_NAME);
+    if (tcpip) vTaskCoreAffinitySet(tcpip, CORE0);
+    return true;
+}
+
+// Tarea net: conecta, abre los puertos UDP y luego manda la suscripción cada 2 s y las
+// respuestas para la GUI en cuanto can las deja en la cola.
+static void net_task_fn(void *arg) {
+    (void)arg;
+    if (!wifi_init_core0()) {
         printf("Wi-Fi init failed\n");
-        return -1;
+        vTaskSuspend(NULL);
     }
     cyw43_arch_enable_sta_mode();
-
-    // CAN primero (núcleo 1): así se puede revisar el bus aunque el WiFi tarde.
-    queue_init(&pose_q, sizeof(pose_t), POSE_QUEUE_LEN);
-    queue_init(&goto_q, sizeof(uint8_t), GUI_QUEUE_LEN);
-    queue_init(&reply_q, sizeof(gui_reply_t), GUI_QUEUE_LEN);
-    multicore_launch_core1(core1_main);
-
-    // Si algo se cuelga más de 3 s, la Pico se reinicia sola en vez de quedarse muerta.
-    watchdog_enable(3000, true);
 
     printf("Conectando a \"%s\"...\n", WIFI_SSID);
     cyw43_arch_wifi_connect_async(WIFI_SSID, WIFI_PASSWORD, CYW43_AUTH_WPA2_AES_PSK);
@@ -321,58 +394,77 @@ int main(void) {
             cyw43_arch_wifi_connect_async(WIFI_SSID, WIFI_PASSWORD, CYW43_AUTH_WPA2_AES_PSK);
         }
         led(blink = !blink);
-        for (int i = 0; i < 20; i++) { cyw43_arch_poll(); sleep_ms(5); }
-        feed_watchdog();
+        net_alive++;
+        vTaskDelay(pdMS_TO_TICKS(ALIVE_MS));
     }
     {
         uint8_t b[6] = {0};
         cyw43_wifi_get_bssid(&cyw43_state, b);
         int32_t rssi = 0;
         cyw43_wifi_get_rssi(&cyw43_state, &rssi);
+        cyw43_arch_lwip_begin();
         printf("Conectado, IP %s, AP %02X:%02X:%02X:%02X:%02X:%02X, RSSI %ld dBm\n",
                ip4addr_ntoa(netif_ip4_addr(netif_list)), b[0], b[1], b[2], b[3], b[4], b[5],
                (long)rssi);
+        cyw43_arch_lwip_end();
     }
     led(true);
 
     // Sin esto el radio acumula los broadcast y llegan con segundos de retraso.
     cyw43_wifi_pm(&cyw43_state, CYW43_NO_POWERSAVE_MODE);
+    cyw43_arch_lwip_begin();
     struct udp_pcb *pcb = udp_new();
     udp_bind(pcb, IP_ADDR_ANY, TELEMETRY_PORT);
     udp_recv(pcb, on_udp_packet, NULL);
     struct udp_pcb *cmd_pcb = udp_new();
     udp_bind(cmd_pcb, IP_ADDR_ANY, WP_CMD_PORT);
     udp_recv(cmd_pcb, on_cmd_packet, NULL);
+    server = *netif_ip4_gw(netif_list);
     printf("servidor %s, escuchando UDP %d (camara) y %d (GUI de waypoints)\n",
-           ip4addr_ntoa(netif_ip4_gw(netif_list)), TELEMETRY_PORT, WP_CMD_PORT);
+           ip4addr_ntoa(&server), TELEMETRY_PORT, WP_CMD_PORT);
+    cyw43_arch_lwip_end();
+    net_ready = true;
 
     // El servidor de la cámara manda broadcast al 5000, pero ese broadcast puede no
     // salir por el hotspot. También acepta suscripciones en UDP 5001: le mandamos un
     // paquete (desde nuestro puerto 5000) y registra nuestra IP para enviarnos directo.
     // Se repite cada 2 s por si el servidor reinicia o expira la suscripción.
-    ip_addr_t server = *netif_ip4_gw(netif_list);
-    absolute_time_t next_sub = get_absolute_time();
-    absolute_time_t next_status = make_timeout_time_ms(2000);
+    uint32_t last_sub = 0;
+    bool first = true;
     while (true) {
-        feed_watchdog();
-        cyw43_arch_poll();
-        update_led();
-        send_gui_replies(cmd_pcb);
-
-        if (time_reached(next_sub)) {
-            next_sub = make_timeout_time_ms(2000);
-            static const char msg[] = "subscribe";   // inofensivo si el servidor no lo usa
-            struct pbuf *sp = pbuf_alloc(PBUF_TRANSPORT, sizeof msg - 1, PBUF_RAM);
-            if (sp) {
-                memcpy(sp->payload, msg, sizeof msg - 1);
-                udp_sendto(pcb, sp, &server, SUBSCRIBE_PORT);
-                pbuf_free(sp);
-            }
+        net_alive++;
+        uint32_t now = to_ms_since_boot(get_absolute_time());
+        if (first || now - last_sub >= STATUS_MS) {
+            first = false;
+            last_sub = now;
+            cyw43_arch_lwip_begin();
+            udp_send_text(pcb, "subscribe", &server, SUBSCRIBE_PORT);   // inofensivo si el servidor no lo usa
+            cyw43_arch_lwip_end();
         }
-        if (time_reached(next_status)) {
-            next_status = make_timeout_time_ms(2000);
-            print_status(&server);
-        }
-        cyw43_arch_wait_for_work_until(make_timeout_time_ms(1));
+        gui_reply_t r;
+        if (xQueueReceive(reply_q, &r, pdMS_TO_TICKS(ALIVE_MS)) != pdTRUE) continue;
+        cyw43_arch_lwip_begin();
+        do {
+            if (gui_port != 0) udp_send_text(cmd_pcb, r.text, &gui_addr, gui_port);
+        } while (xQueueReceive(reply_q, &r, 0) == pdTRUE);
+        cyw43_arch_lwip_end();
     }
+}
+
+int main(void) {
+    stdio_init_all();
+    bool wd_reboot = watchdog_caused_reboot();
+    sleep_ms(1500);   // tiempo para abrir el monitor serial
+    if (wd_reboot) printf("AVISO: reinicio por watchdog (el programa se habia colgado)\n");
+
+    pose_q = xQueueCreate(POSE_QUEUE_LEN, sizeof(pose_t));
+    goto_q = xQueueCreate(GUI_QUEUE_LEN, sizeof(uint8_t));
+    reply_q = xQueueCreate(GUI_QUEUE_LEN, sizeof(gui_reply_t));
+    exec_register(&et_json);
+    exec_register(&et_pose);
+    // CAN en su propio núcleo: así se puede revisar el bus aunque el WiFi tarde.
+    xTaskCreateAffinitySet(can_task_fn, "can", STACK_TASK, NULL, PRIO_CAN, CORE1, &can_task);
+    xTaskCreateAffinitySet(net_task_fn, "net", STACK_TASK, NULL, PRIO_NET, CORE0, NULL);
+    xTaskCreateAffinitySet(monitor_task_fn, "monitor", STACK_TASK, NULL, PRIO_MONITOR, CORE0, NULL);
+    vTaskStartScheduler();   // no regresa
 }
