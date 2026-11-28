@@ -20,6 +20,10 @@ todavía no se haya elegido ningún punto.
 
 Además se suscribe a la cámara (como la Pico) para dibujar al Zumo en vivo con su rastro,
 y muestra la velocidad medida, el tiempo del recorrido y la distancia que falta.
+
+Botones CAMPO 1 / CAMPO 2: reproducen por la bocina de la laptop el tono de ese campo
+(gui/audio/, hechos con ../dsp/banco.c), sin ruido o con AWGN + factory1 + volvo a 0 o
+-10 dB. El micrófono de la Pico lo escucha y manda al Zumo al campo (aviso TONO).
 Solo usa la biblioteca estándar de Python (tkinter incluido).
 """
 import argparse
@@ -27,7 +31,10 @@ import json
 import math
 import queue
 import re
+import shutil
 import socket
+import subprocess
+import sys
 import threading
 import time
 import tkinter as tk
@@ -35,6 +42,8 @@ from collections import deque
 from pathlib import Path
 
 WAYPOINTS_C = Path(__file__).resolve().parent.parent / "ZumoWaypointFollower" / "waypoints.c"
+AUDIO_DIR = Path(__file__).resolve().parent / "audio"
+NOISE_LEVELS = (("Sin ruido", "sin_ruido"), ("Ruido 0 dB", "0dB"), ("Ruido -10 dB", "-10dB"))
 PICO_PORT = 5002
 CAMERA_PORT = 5000
 SUBSCRIBE_PORT = 5001
@@ -231,11 +240,48 @@ class App:
         self.time_lbl = self.metric(metrics, 1, "TIEMPO")
         self.dist_lbl = self.metric(metrics, 2, "FALTA")
 
+        self.build_tones(panel)
+
         tk.Label(panel, text="Registro", bg=BG, fg=MUTED, font=(FONT, 9, "bold")).pack(
             anchor="w", pady=(12, 2))
-        self.log = tk.Text(panel, width=36, height=14, state="disabled", relief="flat",
+        self.log = tk.Text(panel, width=36, height=10, state="disabled", relief="flat",
                            bg=PANEL, fg=TEXT, font=("Consolas", 9))
         self.log.pack(fill="x")
+
+    def build_tones(self, panel):
+        card = tk.Frame(panel, bg=PANEL, padx=12, pady=10)
+        card.pack(fill="x", pady=(12, 0))
+        tk.Label(card, text="MICRÓFONO: tocar un tono", bg=PANEL, fg=MUTED,
+                 font=(FONT, 9, "bold")).pack(anchor="w")
+        self.noise = tk.StringVar(value=NOISE_LEVELS[0][1])
+        levels = tk.Frame(card, bg=PANEL)
+        levels.pack(anchor="w", pady=(2, 6))
+        for text, key in NOISE_LEVELS:
+            tk.Radiobutton(levels, text=text, value=key, variable=self.noise, bg=PANEL, fg=TEXT,
+                           activebackground=PANEL, selectcolor=PANEL,
+                           font=(FONT, 9)).pack(side="left")
+        buttons = tk.Frame(card, bg=PANEL)
+        buttons.pack(fill="x")
+        for tone in (1, 2):
+            buttons.columnconfigure(tone - 1, weight=1, uniform="tone")
+            tk.Button(buttons, text=f"CAMPO {tone}\n{TONE_HZ[tone]} Hz", bg=GREEN, fg="white",
+                      activebackground=GREEN_DARK, activeforeground="white", relief="flat",
+                      font=(FONT, 11, "bold"), command=lambda t=tone: self.play_tone(t)).grid(
+                row=0, column=tone - 1, sticky="ew", padx=(0 if tone == 1 else 6, 0), ipady=4)
+
+    def play_tone(self, tone):
+        path = AUDIO_DIR / f"campo{tone}_{self.noise.get()}.wav"
+        if sys.platform == "win32":
+            import winsound
+            winsound.PlaySound(str(path), winsound.SND_FILENAME | winsound.SND_ASYNC)
+        else:
+            player = shutil.which("afplay") or shutil.which("paplay") or shutil.which("aplay")
+            if not player:
+                self.add_log("no hay reproductor de audio (afplay, paplay o aplay)")
+                return
+            subprocess.Popen([player, str(path)], stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        self.add_log(f"♪ tono {TONE_HZ[tone]} Hz ({path.stem}), 3 s")
 
     def metric(self, parent, col, title):
         box = tk.Frame(parent, bg=PANEL, padx=8, pady=6)

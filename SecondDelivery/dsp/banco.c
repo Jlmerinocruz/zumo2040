@@ -321,9 +321,9 @@ static void tiempos(void) {
     }
 }
 
-// WAV de 16 bits mono a 16 kHz: 2 s de ruido, 3 s de tono + ruido y 2 s de ruido.
+// WAV de 16 bits mono a 16 kHz: 0.5 s de ruido, 3 s de tono + ruido y 0.5 s de ruido.
 static void wav(int tono, double snr_db, const char *nombre) {
-    enum { N = 7 * FS, INI = 2 * FS, LARGO = 3 * FS };
+    enum { N = 4 * FS, INI = FS / 2, LARGO = 3 * FS };
     ruido_t r;
     ruido_init(&r, 3);
     float *s = limpia(tono, LARGO), *x = calloc(N, sizeof(float));
@@ -348,7 +348,7 @@ static void wav(int tono, double snr_db, const char *nombre) {
         fwrite(&m, 2, 1, o);
     }
     fclose(o);
-    printf("escrito %s: tono %.0f Hz de 2 a 5 s, SNR %.1f dB\n", nombre, TONOS_HZ[tono], snr_db);
+    printf("escrito %s: tono %.0f Hz de 0.5 a 3.5 s, SNR %.1f dB\n", nombre, TONOS_HZ[tono], snr_db);
 }
 
 int main(int argc, char **argv) {

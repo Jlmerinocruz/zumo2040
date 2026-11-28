@@ -55,7 +55,7 @@ GUI (PC) <--UDP "ESTADO e n"--------- Pico 2 W <--CAN 0x111 WP_STATUS-- Zumo
 ### Uso
 1. PC conectada al WiFi del laboratorio (Python 3 con tkinter; no requiere instalar nada más).
 2. Ver la IP de la Pico 2 W en su monitor serial (`Conectado, IP: …`).
-3. `python gui/elegir_waypoint.py --pico <IP de la Pico>` (sin `--pico` manda broadcast). Clic en un punto = ir; **Alto** = detener. La GUI también se suscribe a la cámara y dibuja al Zumo en vivo con el rastro del recorrido; el destino parpadea mientras va, y un panel muestra la velocidad medida con la cámara, el tiempo del recorrido y los cm que faltan siguiendo la pista. Si el Zumo frena por un obstáculo, aparece un aviso rojo.
+3. `python gui/elegir_waypoint.py --pico <IP de la Pico>` (sin `--pico` manda broadcast). Clic en un punto = ir; **Alto** = detener. La GUI también se suscribe a la cámara y dibuja al Zumo en vivo con el rastro del recorrido; el destino parpadea mientras va, y un panel muestra la velocidad medida con la cámara, el tiempo del recorrido y los cm que faltan siguiendo la pista. Si el Zumo frena por un obstáculo, aparece un aviso rojo. Los botones **CAMPO 1** / **CAMPO 2** tocan por la bocina el tono de ese campo (con o sin ruido) para la prueba del micrófono (`dsp/README.md`).
 4. Prueba unitaria en la PC: `cd sim && make test` (6 casos con PASS/FAIL, incluye 42 trayectos simulados en lazo cerrado que deben detenerse a menos de 40 mm del destino).
 
 ## Micrófono: tonos de comando (`dsp/`)

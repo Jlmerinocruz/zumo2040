@@ -23,7 +23,7 @@ cd SecondDelivery/dsp
 make test        # 12 PASS
 make graficas    # descarga factory1 y volvo de NoiseX-92, corre el banco y deja las figuras en figuras/
 ./banco tiempos  # µs por muestra, MAC y memoria de cada canal
-./banco wav 1 0 campo1_0dB.wav   # tono 1 con los tres ruidos a SNR 0 dB, para reproducir en el lab
+./banco wav 1 0 campo1_0dB.wav   # tono 1 con los tres ruidos a SNR 0 dB (los de la GUI están en ../gui/audio/)
 ```
 
 **Sin cajas negras:** ningún coeficiente sale de `fir1`, `butter`, `designfilt` ni `scipy.signal`. `fir_disenar()` e `iir_disenar()` los calculan al arrancar con las fórmulas de abajo, y las pruebas comparan la respuesta medida contra la calculada.
@@ -133,11 +133,11 @@ E,dsp_fir,n,prom_us,max_us,...      prom_us / 256 = µs por muestra; cada 10 s c
 
 Teclas del monitor serial: `0`/`1`/`2` cambian el canal que manda el comando (sin filtro, FIR o IIR), `k` vuelve a calibrar el silencio, `f` vuelca la FFT de una ventana (líneas `F,k,hz,cruda_db,fir_db,iir_db`, se grafican igual que los `.m` de Agustín) y `c` captura 1 s de muestras crudas (líneas `M,valor`). Esa captura se puede contaminar en la PC con `LIMPIA=captura.txt ./banco espectro 0` (se guardan solo los números de las líneas `M,`).
 
-La GUI (`../gui/elegir_waypoint.py`) recibe `TONO t n` y marca el destino. Para eso manda `HOLA` cada 2 s, así la Pico sabe a dónde mandarlo aunque no se haya elegido ningún punto.
+La GUI (`../gui/elegir_waypoint.py`) tiene los botones CAMPO 1 / CAMPO 2 que tocan el tono por la bocina, recibe `TONO t n` y marca el destino. Para eso manda `HOLA` cada 2 s, así la Pico sabe a dónde mandarlo aunque no se haya elegido ningún punto.
 
 ### Prueba en el laboratorio
 1. Cargar `PicoLPBridge` (una sola placa por USB). Dejar 1 s en silencio al arrancar (calibración); si hubo ruido, presionar `k`.
 2. Abrir el monitor serial. Con la tecla `f` y un tono sonando deben verse picos en 1250 o 1750 Hz en `cruda_db`, y el ruido entre ellos debe quedar bajo en `fir_db` e `iir_db`. Revisar que `vpp` no llegue a ~4000 (saturación del ADC) y que `dc` ande cerca de 2048.
-3. Reproducir desde la laptop los WAV generados con `./banco wav` (tono de 2 a 5 s con AWGN + factory1 + volvo). Con `campo1_snr20dB.wav` debe aparecer `# TONO 1 ... P2` y el Zumo debe ir a P2. Con `campo2_*` debe ir a P10. Repetir con 0 dB y −10 dB y anotar los aciertos de cada canal (columnas `ver_*`).
+3. En la GUI, botones **CAMPO 1** / **CAMPO 2** (tarjeta *Micrófono*): suenan por la bocina de la laptop 3 s del tono, sin ruido o con AWGN + factory1 + volvo a 0 o −10 dB (`../gui/audio/`, hechos con `./banco wav`). Con CAMPO 1 debe aparecer `# TONO 1 ... P2` en el serial, la GUI marca P2 y el Zumo va a P2; con CAMPO 2, a P10. Repetir con 0 dB y −10 dB y anotar los aciertos de cada canal (columnas `ver_*`).
 4. Copiar un bloque de líneas `T,`, `C,` y `E,` (cada 10 s) para la tabla de tiempos del reporte.
 5. Confirmar que la vuelta con el botón A y los obstáculos siguen igual: el Zumo no cambió, y en la Pico `can` sigue en el núcleo 1, por debajo de `audio`.
