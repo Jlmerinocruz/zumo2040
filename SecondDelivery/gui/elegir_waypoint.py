@@ -13,6 +13,10 @@ Respuestas de la Pico a la dirección que mandó el último comando:
     OK GOTO n / OK STOP    el Zumo confirmó el frame por CAN (ACK)
     ERR CAN                nadie dio ACK (revisar bus o Zumo)
     ESTADO e n             reenvío de CAN 0x111 WP_STATUS (e = código, n = destino)
+    TONO t n               el micrófono confirmó el tono t (1 = 1250 Hz, 2 = 1750 Hz) y la
+                           Pico mandó al Zumo al waypoint n (el campo de cultivo de ese tono)
+La GUI manda "HOLA" cada 2 s para que la Pico sepa a dónde mandar esos avisos aunque
+todavía no se haya elegido ningún punto.
 
 Además se suscribe a la cámara (como la Pico) para dibujar al Zumo en vivo con su rastro,
 y muestra la velocidad medida, el tiempo del recorrido y la distancia que falta.
@@ -55,6 +59,8 @@ MARGIN = 30
 TRAIL_MAX = 1500        # puntos del rastro (~3 min de cámara a 8 Hz)
 SPEED_WINDOW_S = 1.0    # ventana para la velocidad medida con la cámara
 BLINK_MS = 400          # periodo del parpadeo del destino
+HELLO_MS = 2000         # "HOLA" a la Pico (para recibir los avisos de tono)
+TONE_HZ = {1: 1250, 2: 1750}
 
 # Paleta y tipografía.
 GREEN, GREEN_DARK, YELLOW = "#2f7d32", "#1b4d1e", "#f9d71c"
@@ -186,6 +192,7 @@ class App:
         threading.Thread(target=self.rx_camera, args=(server_ip,), daemon=True).start()
         self.root.after(50, self.process_events)
         self.root.after(BLINK_MS, self.blink)
+        self.root.after(0, self.hello)
 
     def build_header(self):
         bar = tk.Frame(self.root, bg=GREEN, height=56)
@@ -267,13 +274,18 @@ class App:
         self.trail.clear()
         self.send(f"GOTO {n}")
 
-    def send(self, text):
+    def send(self, text, log=True):
         ip = self.pico_entry.get().strip() or "255.255.255.255"
         try:
             self.cmd_sock.sendto(text.encode(), (ip, PICO_PORT))
-            self.add_log(f"-> {ip}: {text}")
+            if log:
+                self.add_log(f"-> {ip}: {text}")
         except OSError as e:
             self.add_log(f"error al enviar: {e}")
+
+    def hello(self):
+        self.send("HOLA", log=False)
+        self.root.after(HELLO_MS, self.hello)
 
     def rx_pico(self):
         while True:
@@ -335,8 +347,18 @@ class App:
         parts = text.split()
         if parts[:1] == ["ESTADO"] and len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
             self.on_status(int(parts[1]), int(parts[2]))
+        elif parts[:1] == ["TONO"] and len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
+            self.on_tone(int(parts[1]), int(parts[2]))
         elif text == "ERR CAN":
             self.status.configure(text="La Pico no recibió ACK del Zumo por CAN", fg=ALERT)
+
+    def on_tone(self, tone, n):
+        if self.target is not None:
+            self.paint_wp(self.target, WP_IDLE)
+        self.target = n
+        self.paint_wp(n, WP_TARGET)
+        self.trail.clear()
+        self.status.configure(text=f"Tono de {TONE_HZ.get(tone, '?')} Hz: campo {tone} -> P{n}", fg=TEXT)
 
     def on_status(self, code, n):
         self.status.configure(text="Zumo " + STATUS.get(code, f"estado {code}").format(n=n),
