@@ -176,7 +176,7 @@ Lo que no modela el simulador: que la cámara deje de ver el marcador por imagen
 - [x] PCB fabricada, corregida (bus SPI compartido) y validada: SPI de cada micro en loopback y CAN Pico↔Zumo 10/10 en las dos direcciones, también solo con pilas.
 - [ ] Parte A: fotos de las dos caras de la PCB y de los cortes, Zumo con PCB y marcador (foto) y video de los 50 cm (`ZumoPartA50cm/`).
 - [x] Probar la versión multinúcleo en el laboratorio (Pico 2 W y Zumo): las vueltas 6–8 ya corrieron con ella (antes de FreeRTOS).
-- [ ] **Versión con FreeRTOS (Pico 2 W y Zumo):** compila sin advertencias pero no se ha cargado. Probar en el lab: conexión WiFi y LED, GUI (GOTO, Alto, ESTADO), obstáculos y una vuelta a 0.15 / 0.10 m/s, que debe seguir en ~51 s. Copiar al reporte las líneas `T,`, `C,` y `E,` y las de `# nucleo 0` y `# colas`.
+- [x] **Versión con FreeRTOS (Pico 2 W y Zumo), probada el 28/11:** WiFi, GUI (GOTO, Alto, ESTADO), obstáculo y vuelta 10 a 0.15 / 0.10 m/s en **51.41 s**, |e_y| máx 32 mm (arco P9–P10), RMS 10.6 mm (`logs/vuelta10_freertos_zumo.txt`). Durante la vuelta, el núcleo 0 se usó al 4.3 % y el núcleo 1 al 7.1 % (casi todo es la lectura del sensor de obstáculos, 6.9 ms cada 50 ms). El seguidor tarda 120 µs por pose (máx 173 µs) y la pose llega al control con 20 ms de edad (la espera de ráfaga). No se perdió ninguna pose ni mensaje de log.
 - [ ] Medir VCC_CAN con pilas, con el Zumo quieto y con motores andando (para el reporte).
 - [ ] Calibración con el botón B → `MOTOR_K`, `MOTOR_DEAD`, `WHEEL_BASE` y `CAM_LATENCY`.
 - [ ] Vueltas en pista a 0.15 / 0.10 m/s (parte D): 3 tiempos, video y gráfica medida.
