@@ -31,6 +31,10 @@ from collections import deque
 from pathlib import Path
 
 WAYPOINTS_C = Path(__file__).resolve().parent.parent / "ZumoWaypointFollower" / "waypoints.c"
+# Foto del tapete enderezada a vista desde arriba y alineada con to_px() (mismo tamaño
+# que el mapa). Se hizo con una foto en ángulo: la línea impresa puede quedar a 1–2 cm
+# de la ruta de los waypoints. Si el archivo no está, el mapa queda en blanco.
+FONDO_PNG = Path(__file__).resolve().parent / "fondo_pista.png"
 PICO_PORT = 5002
 CAMERA_PORT = 5000
 SUBSCRIBE_PORT = 5001
@@ -242,6 +246,9 @@ class App:
 
     def draw_map(self):
         c = self.canvas
+        if FONDO_PNG.exists():
+            self.fondo = tk.PhotoImage(file=FONDO_PNG)   # referencia para que no se borre
+            c.create_image(0, 0, anchor="nw", image=self.fondo)
         pts = [to_px(x, y) for x, y in self.route.pts]
         c.create_line(*[v for p in pts for v in p], fill="#d5dbd2", width=9, capstyle="round",
                       joinstyle="round")
