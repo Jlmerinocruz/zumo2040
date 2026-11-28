@@ -7,7 +7,7 @@ Idioma: todo en **español** (código comentado, README, reportes, mensajes de c
 ## Reglas de trabajo
 
 - **Código limpio:** nada de código muerto, variables sin usar ni líneas redundantes que no cambien el resultado. Si algo ya no se usa, se borra.
-- No modificar `zumo-2040-robot/` (submódulo oficial de Pololu).
+- No modificar `zumo-2040-robot/` (submódulo oficial de Pololu) ni `FreeRTOS-Kernel/` (submódulo de Raspberry Pi).
 - No hay placa conectada a esta máquina: no se puede cargar firmware ni ver el serial. Para validar lógica de control usar `SecondDelivery/sim/` (compila **el mismo** `follower.c` que el Zumo) y `alpha/alpha_test.c`. Lo que requiera hardware se deja como pendiente explícito para que el equipo lo pruebe en el laboratorio.
 - `wifi_config.h` no se sube (está en `.gitignore`); solo `wifi_config.example.h`.
 - Cada proyecto de firmware se abre/compila por separado (Pico SDK 2.3.1, extensión Raspberry Pi Pico de VS Code); no la raíz del repo.
@@ -96,7 +96,7 @@ Requisitos completos: `docs/Final_Evidence_TE2004B_AD26.pdf`. El reporte final d
 | 2 | Lazo cerrado con encoders (p. ej. distancia/cuadrado) | No hay código de encoders en el repo | Diagrama 2, unitaria sugerida |
 | 3 | Estimación de radio en el Zumo | Solo en PC (`alpha_radius`) con 3 radios; Stage1 imprime tiempos crudos | Integración 1 |
 | 4 | Estimación de α en el Zumo | Solo en PC (`alpha/`); faltan radios de calibración reales | Integración 2 |
-| 5 | Multinúcleo / hilos con sincronización | Implementado (Zumo y Pico 2 W, colas `queue_t`; ver "Reparto entre núcleos" en `SecondDelivery/README.md`); falta probarlo en el laboratorio | Integración 3 |
+| 5 | Multinúcleo / hilos con sincronización | **FreeRTOS SMP** (pedido por el profesor, como la actividad 4) en Zumo y Pico 2 W: tareas fijas a cada núcleo, colas, mutex de SPI0 y notificaciones desde la interrupción; tiempos por tarea en `common/rtos_stats.c` (ver "Reparto entre núcleos" en `SecondDelivery/README.md`). Falta cargarlo y probarlo en el laboratorio | Integración 3 |
 | 6 | Micrófono: muestreo, filtrado de ruido, reconocer tonos y mandar la acción por CAN al Zumo | Nada (micrófono en GP26/ADC0 de la Pico 2 W) | Sistema 2 |
 | 7 | Función innovadora: GUI para ir a un waypoint | `SecondDelivery/gui/` + `goto_wp.c` + IDs 0x110/0x111; falta probar en pista, definir la acción al llegar y la aprobación del profesor | Sistema 3 |
 | 8 | Pruebas unitarias con criterio pass/fail | `alpha_test.c` y `sim/` existen pero no son pruebas unitarias formales | Unitarias (≥2) |

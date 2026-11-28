@@ -1,11 +1,16 @@
 // Zumo 2040 — Second Delivery: seguimiento de waypoints con la cámara del techo.
 //
 // Flujo:
-//   Pico 2 W --(CAN, LPdata x/y/θ)--> MCP2515 --> núcleo 1 --(cola)--> núcleo 0 --> motores
+//   Pico 2 W --(CAN, LPdata x/y/θ)--> MCP2515 --> tarea can --(cola)--> tarea control --> motores
 //
-// Reparto entre núcleos (ver comm.h):
-//   núcleo 0: lazo de control (follower.c), motores, botones, calibración y seguridad.
-//   núcleo 1: MCP2515 por SPI (con la hora de llegada de cada pose) y salida serial.
+// Corre sobre FreeRTOS SMP; cada tarea está fija a un núcleo (ver comm.h y
+// ../common/FreeRTOSConfig.h):
+//   núcleo 0: tarea control (este archivo): lazo de control (follower.c), motores,
+//             botones, calibración y seguridad.
+//   núcleo 1: tareas can (MCP2515 por SPI, con la hora de llegada de cada pose),
+//             obstacle (sensor del frente, intermitentes y buzzer) y log (salida serial).
+// Las esperas de control usan vTaskDelay: mientras espera, su núcleo queda en IDLE y
+// el reporte de tiempos (rtos_stats.h) muestra cuánto sobra.
 // El programa corre desde RAM (copy_to_ram en CMakeLists.txt): leer el botón B
 // desconecta un momento la flash (comparte pin con su CS) y el otro núcleo no puede
 // estar leyendo instrucciones de ella en ese instante.
@@ -29,7 +34,10 @@
 #include <math.h>
 #include "pico/stdlib.h"
 #include <pololu_zumo_2040_robot.h>
+#include "FreeRTOS.h"
+#include "task.h"
 #include "comm.h"
+#include "rtos_stats.h"
 #include "follower.h"
 #include "goto_wp.h"
 #include "obstacle.h"
@@ -78,6 +86,9 @@
 #define CAL_C1         1500     // dos velocidades para obtener K y la zona muerta
 #define CAL_C2         3000
 #define CAL_MS         1500
+// Tarea control (núcleo 0): la de mayor prioridad del programa.
+#define PRIO_CONTROL   5
+#define STACK_CONTROL  2048     // palabras de 4 bytes (vsnprintf con floats y follower)
 static float motor_k = MOTOR_K;
 static float motor_dead = MOTOR_DEAD;
 static float wheel_base = WHEEL_BASE;
@@ -89,7 +100,12 @@ static uint32_t last_pose_us = 0;   // hora de llegada al MCP2515
 // WP_GOTO recibido y aún no atendido: -1 = ninguno, 0 = alto, 1..14 = destino.
 static int goto_req = -1;
 
+// Tiempo de cálculo del seguidor: con cada pose nueva y entre poses (follower_tick).
+static exec_time_t et_pose = EXEC_TIME("control_pose"), et_tick = EXEC_TIME("control_tick");
+
 static uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
+// Espera cediendo el núcleo a otras tareas (o a IDLE).
+static void delay_ms(uint32_t ms) { vTaskDelay(pdMS_TO_TICKS(ms)); }
 static uint32_t pose_age_ms(void) { return (time_us_32() - last_pose_us) / 1000u; }
 
 // Toma de la cola la pose más reciente; devuelve true si había una nueva.
@@ -117,8 +133,8 @@ static void set_wheels(float v_left, float v_right) {
     motors_set_speeds(to_counts(v_left), to_counts(v_right));
 }
 
-static void wait_release_a(void) { while (button_a_is_pressed()) sleep_ms(10); sleep_ms(50); }
-static void wait_release_b(void) { while (button_b_is_pressed()) sleep_ms(10); sleep_ms(50); }
+static void wait_release_a(void) { while (button_a_is_pressed()) delay_ms(10); delay_ms(50); }
+static void wait_release_b(void) { while (button_b_is_pressed()) delay_ms(10); delay_ms(50); }
 
 static void print_route(const follower_t *f) {
     log_printf("Ruta: %d tramos\n", f->n_seg);
@@ -157,13 +173,13 @@ static void drive_measure(int32_t left, int32_t right, uint32_t ms,
                 hypotf(last_pose.x - start->x, last_pose.y - start->y) > 0.008f)
                 dm_first_move_ms = (last_pose_us - t0) / 1000u;
         }
-        sleep_ms(2);
+        delay_ms(2);
     }
     motors_set_speeds(0, 0);
     uint32_t t1 = now_ms();
     while (now_ms() - t1 < 400) {                 // esperar a que se asiente y llegue pose
         if (update_pose()) { acc += follower_wrap_pi(last_pose.theta - prev_th); prev_th = last_pose.theta; }
-        sleep_ms(2);
+        delay_ms(2);
     }
     *end = last_pose;
     *dtheta = acc;
@@ -178,7 +194,7 @@ static void calibrate(void) {
     const int32_t c[2] = {CAL_C1, CAL_C2};
     for (int i = 0; i < 2; i++) {
         log_printf("CAL %d/3: recto %ld cuentas por %d ms...\n", i + 1, (long)c[i], CAL_MS);
-        sleep_ms(1000);
+        delay_ms(1000);
         drive_measure(c[i], c[i], CAL_MS, &a, &b, &dth);
         float d = hypotf(b.x - a.x, b.y - a.y);
         v[i] = d / (CAL_MS / 1000.0f);
@@ -196,7 +212,7 @@ static void calibrate(void) {
     log_printf("CAL: MOTOR_K=%.0f cuentas/(m/s), MOTOR_DEAD=%.0f cuentas\n", motor_k, motor_dead);
 
     log_printf("CAL 3/3: giro en su lugar...\n");
-    sleep_ms(1000);
+    delay_ms(1000);
     drive_measure(-CAL_C1, CAL_C1, CAL_MS, &a, &b, &dth);
     float w = dth / (CAL_MS / 1000.0f);
     float vw = (CAL_C1 - motor_dead) / motor_k;
@@ -210,20 +226,23 @@ static void calibrate(void) {
 // de integración multinúcleo).
 typedef struct {
     uint32_t n;            // actualizaciones del seguidor
-    uint32_t work_max_us;  // tiempo máximo de cálculo del núcleo 0 por pose
     uint32_t age_max_us;   // edad máxima de la pose al mandar el comando a los motores
     uint64_t age_sum_us;
     uint32_t replaced0, dropped0;
 } lap_stats_t;
 
+static void log_line(const char *line) { log_printf("%s", line); }
+
+// Al terminar o detener un recorrido: edad de la pose, colas y tiempos de FreeRTOS
+// (uso de cada núcleo por tarea y tiempo de ejecución, desde que arrancó el recorrido).
 static void print_lap_stats(const lap_stats_t *st) {
-    log_printf("# nucleo 0: %lu actualizaciones, calculo max %lu us, edad de la pose al usarla "
-               "prom %lu ms / max %lu ms\n", (unsigned long)st->n, (unsigned long)st->work_max_us,
-               (unsigned long)(st->n ? st->age_sum_us / st->n / 1000u : 0),
+    log_printf("# nucleo 0: %lu actualizaciones, edad de la pose al usarla prom %lu ms / max %lu ms\n",
+               (unsigned long)st->n, (unsigned long)(st->n ? st->age_sum_us / st->n / 1000u : 0),
                (unsigned long)(st->age_max_us / 1000u));
     log_printf("# colas: %lu poses reemplazadas por una mas nueva, %lu mensajes de log perdidos\n",
                (unsigned long)(comm_replaced_poses() - st->replaced0),
                (unsigned long)(comm_dropped_logs() - st->dropped0));
+    rtos_stats_report(log_line);
 }
 
 // Termina un recorrido que llegó a su destino: motores en 0, ganancias y estadísticas.
@@ -253,6 +272,7 @@ static bool run_route(follower_t *f, uint8_t dest, float *t_s) {
     log_printf("L,t_ms,x,y,theta_deg,seg,t,ey_mm,vl,vr\n");
 
     update_pose();                                 // descarta lo que llegó durante la espera
+    rtos_stats_report(NULL);                       // los tiempos se miden desde aquí
     uint32_t t0 = time_us_32(), call_us = t0;
     lap_stats_t st = { .replaced0 = comm_replaced_poses(), .dropped0 = comm_dropped_logs() };
     int last_seg = -1;
@@ -283,6 +303,7 @@ static bool run_route(follower_t *f, uint8_t dest, float *t_s) {
         // BURST_WAIT_US desde la última y solo se usa la más reciente.
         if (pending && time_us_32() - last_pose_us >= BURST_WAIT_US) {
             pending = false;
+            exec_begin(&et_pose);
             uint32_t start_us = time_us_32();
             if (paused) {                          // volvió la pose: arrancar desde cero
                 log_printf("# pose recuperada, sigue\n");
@@ -294,9 +315,9 @@ static bool run_route(follower_t *f, uint8_t dest, float *t_s) {
             bool running = follower_update(f, &last_pose, (start_us - call_us) / 1e6f, &vl, &vr);
             call_us = start_us;
             set_wheels(vl, vr);
+            exec_end(&et_pose);
             uint32_t done_us = time_us_32();
             st.n++;
-            if (done_us - start_us > st.work_max_us) st.work_max_us = done_us - start_us;
             if (done_us - last_pose_us > st.age_max_us) st.age_max_us = done_us - last_pose_us;
             st.age_sum_us += done_us - last_pose_us;
 
@@ -314,11 +335,13 @@ static bool run_route(follower_t *f, uint8_t dest, float *t_s) {
         } else if (!paused && time_us_32() - call_us >= TICK_US) {
             // Entre poses se sigue con la pose estimada, para no ir a ciegas durante
             // los huecos del WiFi.
+            exec_begin(&et_tick);
             uint32_t now = time_us_32();
             float vl, vr;
             bool running = follower_tick(f, (now - call_us) / 1e6f, &vl, &vr);
             call_us = now;
             set_wheels(vl, vr);
+            exec_end(&et_tick);
             if (!running) { finish_route(f, now - t0, &st, t_s); return true; }
         }
         // La cámara puede perder el marcador mientras se quita el obstáculo: el plazo
@@ -351,7 +374,7 @@ static bool run_route(follower_t *f, uint8_t dest, float *t_s) {
             print_lap_stats(&st);
             return false;
         }
-        sleep_ms(1);
+        delay_ms(1);
     }
 }
 
@@ -364,7 +387,7 @@ static void run_lap(void) {
                "K=%.0f DEAD=%.0f WB=%.3f. Arranca en 1 s...\n",
                WAYPOINT_START + 1, V_STRAIGHT, V_ARC, battery_get_level_millivolts(),
                motor_k, motor_dead, wheel_base);
-    sleep_ms(1000);
+    delay_ms(1000);
     float t_s;
     if (run_route(&f, WAYPOINT_START + 1, &t_s))
         log_printf("# FIN en P%d. Tiempo de vuelta: %.2f s\n", WAYPOINT_START + 1, t_s);
@@ -375,8 +398,8 @@ static void run_lap(void) {
 static void on_arrival(int waypoint) {
     log_printf("# LLEGO a P%d: accion pendiente de definir\n", waypoint);
     for (int i = 0; i < 3; i++) {
-        yellow_led(1); sleep_ms(150);
-        yellow_led(0); sleep_ms(150);
+        yellow_led(1); delay_ms(150);
+        yellow_led(0); delay_ms(150);
     }
 }
 
@@ -419,12 +442,9 @@ static void run_goto(int waypoint) {
     }
 }
 
-int main(void) {
-    stdio_init_all();
-    motors_init();
-    sleep_ms(2000);
-
-    comm_start();
+static void control_task_fn(void *arg) {
+    (void)arg;
+    delay_ms(2000);
     log_printf("\n--- Zumo Waypoint Follower ---\n");
 
     static follower_t preview;
@@ -474,16 +494,27 @@ int main(void) {
         // WHEEL_BASE ≈ 0.19 m: toda la vuelta dio giros bruscos.
         if (button_b_is_pressed()) {
             uint32_t t = now_ms();
-            while (button_b_is_pressed() && now_ms() - t < 3000) sleep_ms(10);
+            while (button_b_is_pressed() && now_ms() - t < 3000) delay_ms(10);
             if (now_ms() - t >= 3000) {
                 log_printf("Calibrando (B 3 s). Suelta B.\n");
                 wait_release_b();
                 calibrate();
             } else {
                 log_printf("B: para calibrar mantenlo 3 s (no se cambió nada)\n");
-                sleep_ms(50);
+                delay_ms(50);
             }
         }
-        sleep_ms(5);
+        delay_ms(5);
     }
+}
+
+int main(void) {
+    stdio_init_all();
+    motors_init();
+    comm_start();
+    exec_register(&et_pose);
+    exec_register(&et_tick);
+    xTaskCreateAffinitySet(control_task_fn, "control", STACK_CONTROL, NULL, PRIO_CONTROL,
+                           1u << 0, NULL);
+    vTaskStartScheduler();   // no regresa
 }

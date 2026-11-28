@@ -1,6 +1,7 @@
 // Obstáculos al frente: sensor de proximidad IR del frente, intermitentes (LEDs RGB
-// del frente) y buzzer. Lo usa solo el núcleo 1 (ver comm.h): los LEDs RGB comparten
-// SPI0 y GP3 con el MCP2515, así que nunca se escriben a la vez que el CAN.
+// del frente) y buzzer. Lo usa solo la tarea obstacle del núcleo 1 (ver comm.h): los
+// LEDs RGB comparten SPI0 y GP3 con el MCP2515, así que obstacle_init y obstacle_alert
+// se llaman con el mutex del SPI tomado.
 //
 // Cómo mide la distancia: los LEDs IR del frente se prenden con OBST_LEVELS brillos
 // distintos y se cuenta con cuántos el sensor del frente (TSSP770) ve el reflejo.
@@ -32,7 +33,7 @@ uint8_t obstacle_front_level(void);
 // si hay obstáculo.
 bool obstacle_detect(uint8_t level, uint32_t now_ms);
 
-// Intermitentes y pitido mientras on es true; llamarla seguido (cada ~1 ms).
+// Intermitentes y pitido mientras on es true; llamarla seguido (cada ~10 ms).
 void obstacle_alert(bool on, uint32_t now_ms);
 
 #endif
