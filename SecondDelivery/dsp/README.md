@@ -116,11 +116,20 @@ En ningún punto hubo comandos falsos. Sin filtro, la SNR estimada es la de toda
 
 | Canal | MAC por muestra | Memoria del filtro | µs/muestra en la PC | µs/muestra en la Pico 2 W |
 |---|---|---|---|---|
-| Sin filtro | 3 (Goertzel ×2 + potencia) | 0 | 0.005 | 0.78 |
-| FIR (M = 256, plegado) | 132 | 3088 B (257 coef. + búfer de 514) | 0.026 | 11.0 (una sola suma) |
-| IIR (8 bicuadráticas) | 43 | 224 B (5 coef. + 2 estados por sección) | 0.014 | 2.38 |
+| Sin filtro | 3 (Goertzel ×2 + potencia) | 0 | 0.005 | 0.78 → **0.64** |
+| FIR (M = 256, plegado) | 132 | 3088 B (257 coef. + búfer de 514) | 0.026 | 11.0 → **8.77** |
+| IIR (8 bicuadráticas) | 43 | 224 B (5 coef. + 2 estados por sección) | 0.014 | 2.38 → **2.20** |
 
-Medido en la Pico el 28/11 (líneas `E,dsp_*` ÷ 256, con la cámara y el CAN funcionando): la tarea `audio` usó el 23.3 % del núcleo 1 y el núcleo 0 quedó en 3.4 %. Mientras `audio` procesa un bloque, la tarea `can` espera (tiene menos prioridad): `can_pose` promedió 4.5 ms (máx 14.8 ms) por pose, contra un retardo de cámara de ~160 ms que el Zumo ya compensa. Después de esa medición, el FIR usa cuatro sumas parciales (en la PC bajó de 0.078 a 0.026 µs) y las funciones por muestra van en RAM; falta volver a medir en la Pico.
+Medido en la Pico 2 W el 28/11 (líneas `E,dsp_*` ÷ 256, con la cámara y el CAN funcionando), antes → después de optimizar. La primera versión ejecutaba desde la flash y el FIR tenía una sola suma, así que cada `vfma` esperaba a la anterior. La segunda tiene cuatro sumas parciales y las funciones por muestra en RAM (`TONOS_RAMFUNC`).
+
+| | Antes | Después |
+|---|---|---|
+| Tarea `audio` (% del núcleo 1) | 23.3 % | **16.3 %** |
+| Núcleo 1 total / núcleo 0 total | 24.8 % / 3.4 % | 17.2 % / 4.2 % |
+| Bloque de 256 muestras, FIR: prom / máx | 2824 / 4248 µs | 2244 / 2254 µs |
+| `can_pose` (envío de una pose): prom / máx | 4.5 / 14.8 ms | 4.2 / 8.1 ms |
+
+Como el código ya no compite por la caché de la flash, el máximo quedó casi igual al promedio, es decir, el tiempo es determinista. Mientras `audio` procesa un bloque, la tarea `can` espera porque tiene menos prioridad. Esa espera, de unos 4 ms por pose, es poca contra el retardo de cámara de ~160 ms que el Zumo ya compensa.
 
 ## En la Pico 2 W
 
