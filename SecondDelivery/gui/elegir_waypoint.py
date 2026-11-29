@@ -4,7 +4,11 @@ Uso (desde SecondDelivery/, conectado al WiFi del laboratorio):
     python gui/elegir_waypoint.py --pico 192.168.12.57
     python gui/elegir_waypoint.py            # sin --pico: broadcast
 
-Clic en un waypoint = el Zumo va hacia allá siguiendo la pista. "Alto" lo detiene.
+Clic en un waypoint = el Zumo se queda quieto y espera un tono del micrófono que elige el
+sentido: ADELANTE (1250 Hz) = el de la vuelta, hacia los picos de la "M"; ATRÁS (1750 Hz) =
+el contrario. Si mira hacia el otro lado, gira 180° sobre su eje y luego sigue la pista
+(ZumoWaypointFollower/goto_wp.h). Mientras espera, el mapa dibuja las dos rutas con su
+largo. "Alto" lo detiene.
 
 Comandos (texto por UDP al puerto 5002 de la Pico 2 W):
     GOTO n   (n = 1..14)   ->  Pico: CAN 0x110 WP_GOTO con el byte n
@@ -12,21 +16,24 @@ Comandos (texto por UDP al puerto 5002 de la Pico 2 W):
 Respuestas de la Pico a la dirección que mandó el último comando:
     OK GOTO n / OK STOP    el Zumo confirmó el frame por CAN (ACK)
     ERR CAN                nadie dio ACK (revisar bus o Zumo)
-    ESTADO e n             reenvío de CAN 0x111 WP_STATUS (e = código, n = destino)
-    TONO t n               el micrófono confirmó el tono t (1 = 1250 Hz, 2 = 1750 Hz) y la
-                           Pico mandó al Zumo al waypoint n (el campo de cultivo de ese tono)
+    ESTADO e n s f r       reenvío de CAN 0x111 WP_STATUS: e = código, n = destino,
+                           s = sentido (0 = adelante, 1 = atrás; esperando el tono, hacia
+                           dónde mira), f y r = largo de la ruta adelante y atrás, en cm
+    TONO t                 el micrófono confirmó el tono t (1 = 1250 Hz, 2 = 1750 Hz) y la
+                           Pico se lo pasó al Zumo (CAN 0x112 WP_TONE)
 La GUI manda "HOLA" cada 2 s para que la Pico sepa a dónde mandar esos avisos aunque
 todavía no se haya elegido ningún punto.
 
 Además se suscribe a la cámara (como la Pico) para dibujar al Zumo en vivo con su rastro,
 y muestra la velocidad medida, el tiempo del recorrido y la distancia que falta.
 
-Botones CAMPO 1 / CAMPO 2: reproducen por la bocina de la laptop el tono de ese campo
-(gui/audio/, hechos con ../dsp/banco.c), sin ruido o con AWGN + factory1 + volvo a 0,
--5 o -10 dB. El micrófono de la Pico lo escucha y manda al Zumo al campo (aviso TONO).
+Botones ADELANTE / ATRÁS: reproducen por la bocina de la laptop el tono 1 o 2 (gui/audio/,
+hechos con ../dsp/banco.c), sin ruido o con AWGN + factory1 + volvo a 0, -5 o -10 dB. El
+micrófono de la Pico lo escucha y se lo pasa al Zumo (aviso TONO).
 Solo usa la biblioteca estándar de Python (tkinter incluido).
 """
 import argparse
+import bisect
 import json
 import math
 import queue
@@ -58,7 +65,11 @@ STATUS = {
     3: "no arrancó hacia P{n}: sin pose o fuera de la pista",
     4: "detenido (alto o se perdió la pose)",
     5: "detenido por un obstáculo al frente (va a P{n})",
+    6: "esperando el tono para ir a P{n}",
+    7: "girando 180° sobre su eje para ir a P{n}",
 }
+WAIT_TONE = 6
+ROUTE_STATES = (1, 5, 6, 7)   # estados en los que el mapa dibuja la ruta
 
 # Área de la pista en metros y tamaño del mapa en pixeles.
 X_MIN, X_MAX, Y_MIN, Y_MAX = -0.50, 0.50, -0.02, 1.18
@@ -70,11 +81,13 @@ SPEED_WINDOW_S = 1.0    # ventana para la velocidad medida con la cámara
 BLINK_MS = 400          # periodo del parpadeo del destino
 HELLO_MS = 2000         # "HOLA" a la Pico (para recibir los avisos de tono)
 TONE_HZ = {1: 1250, 2: 1750}
+TONE_ACTION = {1: "ADELANTE", 2: "ATRÁS"}
 
 # Paleta y tipografía.
 GREEN, GREEN_DARK, YELLOW = "#2f7d32", "#1b4d1e", "#f9d71c"
 BG, PANEL, TEXT, MUTED = "#f4f6f1", "#ffffff", "#1f2a1f", "#6b766b"
 WP_IDLE, WP_TARGET, WP_DONE, ALERT = "#2e86c1", "#e67e22", "#27ae60", "#c0392b"
+ROUTE_FWD, ROUTE_REV = "#e67e22", "#8e44ad"
 FONT = "Segoe UI"
 
 
@@ -146,9 +159,24 @@ class Route:
                 best_d, best_s = d, self.s[i] + t * (self.s[i + 1] - self.s[i])
         return best_s
 
-    def remaining(self, x, y, wp):
-        """Metros que faltan para llegar a wp siguiendo la pista en el sentido de la vuelta."""
-        return (self.wp_s[wp] - self.locate(x, y)) % self.length
+    def remaining(self, x, y, wp, reverse=False):
+        """Metros que faltan para llegar a wp siguiendo la pista (reverse = sentido contrario)."""
+        d = self.wp_s[wp] - self.locate(x, y)
+        return (-d if reverse else d) % self.length
+
+    def point_at(self, s):
+        i = min(max(bisect.bisect_right(self.s, s) - 1, 0), len(self.pts) - 2)
+        (ax, ay), (bx, by) = self.pts[i], self.pts[i + 1]
+        seg = self.s[i + 1] - self.s[i]
+        t = 0.0 if seg < 1e-12 else (s - self.s[i]) / seg
+        return ax + t * (bx - ax), ay + t * (by - ay)
+
+    def path(self, x, y, wp, reverse=False, step=0.01):
+        """Puntos de la ruta desde (x, y) hasta wp en el sentido pedido, cada ~step m."""
+        s0, total = self.locate(x, y), self.remaining(x, y, wp, reverse)
+        n = max(1, int(total / step))
+        sign = -1 if reverse else 1
+        return [self.point_at((s0 + sign * total * k / n) % self.length) for k in range(n + 1)]
 
 
 def to_px(x, y):
@@ -180,6 +208,9 @@ class App:
         self.recent = deque()         # (t, x, y) del último segundo, para la velocidad
         self.trip_start = None
         self.trip_time = None
+        self.state = 0                # último código de WP_STATUS
+        self.reverse = False          # sentido de la ruta que reporta el Zumo
+        self.lengths = (0, 0)         # cm de la ruta adelante y atrás
 
         root.title("AgroZumo: elegir waypoint")
         root.configure(bg=BG)
@@ -209,7 +240,7 @@ class App:
         tk.Frame(bar, bg=YELLOW, width=8).pack(side="left", fill="y")
         tk.Label(bar, text="AgroZumo", bg=GREEN, fg="white",
                  font=(FONT, 20, "bold")).pack(side="left", padx=(12, 10), pady=8)
-        tk.Label(bar, text="Clic en un punto: el tractor va hacia allá siguiendo la pista",
+        tk.Label(bar, text="Clic en un punto y luego un tono: adelante o atrás",
                  bg=GREEN, fg="#dfeedd", font=(FONT, 11)).pack(side="left", pady=8)
 
     def build_panel(self, pico_ip):
@@ -233,6 +264,8 @@ class App:
         self.status.pack(anchor="w")
         self.alert = tk.Label(card, text="⚠ OBSTÁCULO AL FRENTE: detenido", bg=ALERT, fg="white",
                               font=(FONT, 11, "bold"), pady=6)
+        self.ask = tk.Label(card, text="", bg=GREEN_DARK, fg="white", wraplength=240,
+                            justify="left", anchor="w", font=(FONT, 10, "bold"), padx=8, pady=6)
 
         metrics = tk.Frame(panel, bg=BG)
         metrics.pack(fill="x")
@@ -251,7 +284,7 @@ class App:
     def build_tones(self, panel):
         card = tk.Frame(panel, bg=PANEL, padx=12, pady=10)
         card.pack(fill="x", pady=(12, 0))
-        tk.Label(card, text="MICRÓFONO: tocar un tono", bg=PANEL, fg=MUTED,
+        tk.Label(card, text="MICRÓFONO: ¿hacia dónde va?", bg=PANEL, fg=MUTED,
                  font=(FONT, 9, "bold")).pack(anchor="w")
         self.noise = tk.StringVar(value=NOISE_LEVELS[0][1])
         levels = tk.Frame(card, bg=PANEL)
@@ -264,7 +297,7 @@ class App:
         buttons.pack(fill="x")
         for tone in (1, 2):
             buttons.columnconfigure(tone - 1, weight=1, uniform="tone")
-            tk.Button(buttons, text=f"CAMPO {tone}\n{TONE_HZ[tone]} Hz", bg=GREEN, fg="white",
+            tk.Button(buttons, text=f"{TONE_ACTION[tone]}\n{TONE_HZ[tone]} Hz", bg=GREEN, fg="white",
                       activebackground=GREEN_DARK, activeforeground="white", relief="flat",
                       font=(FONT, 11, "bold"), command=lambda t=tone: self.play_tone(t)).grid(
                 row=0, column=tone - 1, sticky="ew", padx=(0 if tone == 1 else 6, 0), ipady=4)
@@ -391,29 +424,38 @@ class App:
     def on_pico(self, text, ip):
         self.add_log(f"<- {ip}: {text}")
         parts = text.split()
-        if parts[:1] == ["ESTADO"] and len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
-            self.on_status(int(parts[1]), int(parts[2]))
-        elif parts[:1] == ["TONO"] and len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
-            self.on_tone(int(parts[1]), int(parts[2]))
+        nums = [int(p) for p in parts[1:] if p.isdigit()]
+        if parts[:1] == ["ESTADO"] and len(nums) == 5 == len(parts) - 1:
+            self.on_status(*nums)
+        elif parts[:1] == ["TONO"] and len(nums) == 1 == len(parts) - 1:
+            self.on_tone(nums[0])
         elif text == "ERR CAN":
             self.status.configure(text="La Pico no recibió ACK del Zumo por CAN", fg=ALERT)
 
-    def on_tone(self, tone, n):
-        if self.target is not None:
-            self.paint_wp(self.target, WP_IDLE)
-        self.target = n
-        self.paint_wp(n, WP_TARGET)
-        self.trail.clear()
-        self.status.configure(text=f"Tono de {TONE_HZ.get(tone, '?')} Hz: campo {tone} -> P{n}", fg=TEXT)
+    def on_tone(self, tone):
+        action = TONE_ACTION.get(tone, "?").lower()
+        self.add_log(f"♪ el micrófono oyó {TONE_HZ.get(tone, '?')} Hz: {action}")
 
-    def on_status(self, code, n):
-        self.status.configure(text="Zumo " + STATUS.get(code, f"estado {code}").format(n=n),
-                              fg=ALERT if code in (3, 5) else TEXT)
+    def on_status(self, code, n, reverse, fwd, rev):
+        self.state, self.reverse, self.lengths = code, bool(reverse), (fwd, rev)
+        text = "Zumo " + STATUS.get(code, f"estado {code}").format(n=n)
+        if code in (1, 7) and fwd:
+            sense = "atrás" if reverse else "adelante"
+            text += f"\nVa hacia {sense}: {rev if reverse else fwd} cm"
+        self.status.configure(text=text, fg=ALERT if code in (3, 5) else TEXT)
         if code == 5:
             self.alert.pack(fill="x", pady=(8, 0))
         else:
             self.alert.pack_forget()
-        was_moving, self.moving = self.moving, code in (1, 5)
+        if code == WAIT_TONE:
+            turn = "ATRÁS" if not reverse else "ADELANTE"
+            self.ask.configure(text=f"ADELANTE: {fwd} cm (naranja)\n"
+                                    f"ATRÁS: {rev} cm (morado)\n"
+                                    f"Toca un tono. Con {turn} primero gira 180°.")
+            self.ask.pack(fill="x", pady=(8, 0))
+        else:
+            self.ask.pack_forget()
+        was_moving, self.moving = self.moving, code in (1, 5, 7)
         if self.moving and not was_moving:
             self.trip_start, self.trip_time = time.monotonic(), None
         elif not self.moving and self.trip_start is not None:
@@ -444,7 +486,8 @@ class App:
             self.time_lbl.configure(text=f"{self.trip_time:.1f} s")
         if fresh and self.moving and self.target is not None:
             x, y, _ = self.pose
-            self.dist_lbl.configure(text=f"{100 * self.route.remaining(x, y, self.target):.0f} cm")
+            left = self.route.remaining(x, y, self.target, self.reverse)
+            self.dist_lbl.configure(text=f"{100 * left:.0f} cm")
         elif not self.moving:
             self.dist_lbl.configure(text="—")
 
@@ -458,12 +501,28 @@ class App:
         if not self.pose or time.monotonic() - self.pose_time > POSE_TIMEOUT_S:
             return
         x, y, ang = self.pose
+        if self.target is not None and self.state in ROUTE_STATES:
+            self.draw_plan(x, y)
         px, py = to_px(x, y)
         rad = math.radians(ang)
         c.create_oval(px - 11, py - 11, px + 11, py + 11, fill=YELLOW, outline=GREEN_DARK,
                       width=2, tags="zumo")
         c.create_line(px, py, px + 24 * math.cos(rad), py - 24 * math.sin(rad), arrow="last",
                       arrowshape=(10, 12, 4), fill=GREEN_DARK, width=3, tags="zumo")
+
+    def draw_plan(self, x, y):
+        """Ruta que falta: esperando el tono, las dos (adelante naranja, atrás morado);
+        en camino, solo la elegida."""
+        routes = [(False, ROUTE_FWD), (True, ROUTE_REV)]
+        if self.state != WAIT_TONE:
+            routes = [r for r in routes if r[0] == self.reverse]
+        for reverse, color in routes:
+            pts = [to_px(px, py) for px, py in self.route.path(x, y, self.target, reverse)]
+            if len(pts) > 1:
+                self.canvas.create_line(*[v for p in pts for v in p], fill=color, width=5,
+                                        capstyle="round", joinstyle="round", tags=("zumo", "plan"),
+                                        arrow="last", arrowshape=(12, 14, 5))
+        self.canvas.tag_lower("plan", "wp")
 
     def add_log(self, line):
         self.log.configure(state="normal")

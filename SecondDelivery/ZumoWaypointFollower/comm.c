@@ -14,6 +14,7 @@
 #define POSE_QUEUE_LEN   8
 #define LOG_QUEUE_LEN    32
 #define GOTO_QUEUE_LEN   4
+#define TONE_QUEUE_LEN   4
 #define TX_QUEUE_LEN     4
 #define LOG_TEXT_LEN     128
 #define CHECK_PERIOD_MS  500    // revisión del MCP2515 y mensajes de estado
@@ -46,6 +47,7 @@ typedef struct {
 static QueueHandle_t pose_q;   // tarea can -> tarea control
 static QueueHandle_t log_q;    // tarea control -> tarea log
 static QueueHandle_t goto_q;   // tarea can -> tarea control, uint8_t del WP_GOTO
+static QueueHandle_t tone_q;   // tarea can -> tarea control, uint8_t del WP_TONE
 static QueueHandle_t tx_q;     // tarea control -> tarea can, can_frame_t a enviar
 // SPI0 lo usan dos tareas del núcleo 1: can (MCP2515) y obstacle (LEDs RGB). El mutex
 // evita que una interrumpa a la otra a media transacción (con herencia de prioridad).
@@ -90,8 +92,14 @@ bool comm_take_goto(uint8_t *waypoint) {
     return got;
 }
 
-void comm_send_status(wp_state_t state, uint8_t waypoint) {
-    can_frame_t frame = wp_status_frame(state, waypoint);
+bool comm_take_tone(uint8_t *tone) {
+    bool got = false;
+    while (xQueueReceive(tone_q, tone, 0) == pdTRUE) got = true;   // solo cuenta el último
+    return got;
+}
+
+void comm_send_status(const wp_status_t *st) {
+    can_frame_t frame = wp_status_frame(st);
     if (xQueueSend(tx_q, &frame, 0) != pdTRUE) log_printf("# WP_STATUS descartado: cola CAN llena\n");
     else xTaskNotifyGive(can_task);               // despierta a can para enviarlo ya
 }
@@ -160,10 +168,12 @@ static bool read_frames(void) {
     can_frame_t rx;
     for (int n = 0; n < MAX_FRAMES && mcp2515_read_message(&rx); n++) {
         pose_msg_t m = { .t_us = t };
-        uint8_t wp;
+        uint8_t b;
         if (lp_decode(&rx, &m.pose)) { push_pose(&m); got = true; }
-        else if (wp_goto_decode(&rx, &wp) && xQueueSend(goto_q, &wp, 0) != pdTRUE)
-            printf("# WP_GOTO %u descartado: cola llena\n", wp);
+        else if (wp_goto_decode(&rx, &b) && xQueueSend(goto_q, &b, 0) != pdTRUE)
+            printf("# WP_GOTO %u descartado: cola llena\n", b);
+        else if (wp_tone_decode(&rx, &b) && xQueueSend(tone_q, &b, 0) != pdTRUE)
+            printf("# WP_TONE %u descartado: cola llena\n", b);
     }
     return got;
 }
@@ -268,6 +278,7 @@ void comm_start(void) {
     pose_q = xQueueCreate(POSE_QUEUE_LEN, sizeof(pose_msg_t));
     log_q = xQueueCreate(LOG_QUEUE_LEN, sizeof(log_msg_t));
     goto_q = xQueueCreate(GOTO_QUEUE_LEN, sizeof(uint8_t));
+    tone_q = xQueueCreate(TONE_QUEUE_LEN, sizeof(uint8_t));
     tx_q = xQueueCreate(TX_QUEUE_LEN, sizeof(can_frame_t));
     spi_mutex = xSemaphoreCreateMutex();
     mcp2515_init(PINS);

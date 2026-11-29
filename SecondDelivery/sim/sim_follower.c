@@ -15,7 +15,8 @@
 // Variables de entorno opcionales: K_TH, ZETA, ACC, WB, LAT (ganancias y parámetros del
 // seguidor), ADAPT=0 (sin ajuste de ganancias), TICK=0 (control solo con pose nueva,
 // como el firmware anterior), IDEAL=1, GAIN, WB_REAL, DZ (planta), PARES=1 (poses de
-// dos en dos), HOLD (s que se espera para usar solo la última pose) y SEED (ruido).
+// dos en dos), HOLD (s que se espera para usar solo la última pose), SEED (ruido) y
+// REVERSA=1 (vuelta en sentido contrario).
 // Salida: CSV por stdout (t,x,y,theta,seg,vl,vr,e_true) y un resumen por stderr.
 #include <math.h>
 #include <stdio.h>
@@ -53,7 +54,7 @@ static float path_error(const follower_t *f, float x, float y) {
 static int dump_route(void) {
     follower_params_t p = follower_default_params();
     follower_t f;
-    follower_init(&f, &p, WAYPOINTS, WAYPOINT_COUNT, WAYPOINT_START);
+    follower_init(&f, &p, WAYPOINTS, WAYPOINT_COUNT, WAYPOINT_START, 1);
     printf("x,y,seg\n");
     for (int i = 0; i < f.n_seg; i++) {
         const segment_t *s = &f.seg[i];
@@ -105,12 +106,16 @@ int main(int argc, char **argv) {
     const float dt = 0.001f;
     srand(getenv("SEED") ? atoi(getenv("SEED")) : 1);
 
+    // REVERSA=1: la vuelta en sentido contrario (P14 → P13 → … → P1 → P14), como la
+    // recorre el Zumo después de girar para tomar el camino corto (goto_wp.h).
+    const int step = getenv("REVERSA") ? -1 : 1;
     follower_t f;
-    follower_init(&f, &p, WAYPOINTS, WAYPOINT_COUNT, WAYPOINT_START);
+    follower_init(&f, &p, WAYPOINTS, WAYPOINT_COUNT, WAYPOINT_START, step);
 
-    // Arranca sobre P14, con rumbo medido.
+    // Arranca sobre P14, con rumbo medido (volteado 180° en reversa).
     const waypoint_t *w0 = &WAYPOINTS[WAYPOINT_START];
-    float x = w0->x, y = w0->y, th = w0->theta_deg * (float)M_PI / 180.0f;
+    float x = w0->x, y = w0->y;
+    float th = w0->theta_deg * (float)M_PI / 180.0f + (step < 0 ? (float)M_PI : 0.0f);
     float vl = 0, vr = 0, cl = 0, cr = 0;
 
     // Cola de poses retrasadas (retardo de cámara).
@@ -180,8 +185,9 @@ int main(int argc, char **argv) {
     }
 
     float dx = x - w0->x, dy = y - w0->y;
-    fprintf(stderr, "\nResumen: v_recta=%.2f v_arco=%.2f camara=%.0f Hz retardo=%.0f ms\n",
-            p.v_straight, p.v_arc, cam_hz, cam_delay * 1000);
+    fprintf(stderr, "\nResumen (%s): v_recta=%.2f v_arco=%.2f camara=%.0f Hz retardo=%.0f ms\n",
+            step < 0 ? "en reversa" : "sentido de la vuelta", p.v_straight, p.v_arc, cam_hz,
+            cam_delay * 1000);
     fprintf(stderr, "  vuelta %s en %.2f s, tramos recorridos %d/%d\n",
             f.done ? "COMPLETA" : "INCOMPLETA", t, f.done ? f.n_seg : f.cur, f.n_seg);
     fprintf(stderr, "  error lateral max %.1f mm, RMS %.1f mm\n",

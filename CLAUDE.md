@@ -58,7 +58,8 @@ JSON de la cámara: `{"timestamp", "board_detected", "markers":[{"id","x","y","a
 |---|---|---|---|---|---|---|
 | 0x100 | LP_POSE | Pico 2 W → Zumo | 6 | x [mm] int16 | y [mm] int16 | ángulo [0.1°] int16 |
 | 0x110 | WP_GOTO | Pico 2 W → Zumo | 1 | byte 0: waypoint destino 1–14, 0 = alto | — | — |
-| 0x111 | WP_STATUS | Zumo → Pico 2 W | 2 | byte 0: estado (0 espera, 1 en camino, 2 llegó, 3 rechazado, 4 detenido, 5 obstáculo) · byte 1: destino | — | — |
+| 0x111 | WP_STATUS | Zumo → Pico 2 W | 7 | byte 0: estado (0 espera, 1 en camino, 2 llegó, 3 rechazado, 4 detenido, 5 obstáculo, 6 esperando tono, 7 girando 180°) · byte 1: destino | byte 2: sentido (0 adelante, 1 atrás) · byte 3: largo adelante [cm] (hi) | byte 4: (lo) · bytes 5–6: largo atrás [cm] uint16 |
+| 0x112 | WP_TONE | Pico 2 W → Zumo | 1 | byte 0: tono del micrófono, 1 = 1250 Hz (adelante), 2 = 1750 Hz (atrás) | — | — |
 
 CAN 2.0A (11 bits), **big-endian**, cristal de 8 MHz. Ejemplo real: x=0.176, y=0.079, ángulo=−69.0 → `00 B0 00 4F FD 4E`. Si se agregan mensajes nuevos, documentarlos en esta tabla y en el README.
 
@@ -97,8 +98,8 @@ Requisitos completos: `docs/Final_Evidence_TE2004B_AD26.pdf`. El reporte final d
 | 3 | Estimación de radio en el Zumo | Solo en PC (`alpha_radius`) con 3 radios; Stage1 imprime tiempos crudos | Integración 1 |
 | 4 | Estimación de α en el Zumo | Solo en PC (`alpha/`); faltan radios de calibración reales | Integración 2 |
 | 5 | Multinúcleo / hilos con sincronización | **FreeRTOS SMP** (pedido por el profesor, como la actividad 4) en Zumo y Pico 2 W: tareas fijas a cada núcleo, colas, mutex de SPI0 y notificaciones desde la interrupción; tiempos por tarea en `common/rtos_stats.c` (ver "Reparto entre núcleos" en `SecondDelivery/README.md`). Falta cargarlo y probarlo en el laboratorio | Integración 3 |
-| 6 | Micrófono: muestreo, filtrado de ruido, reconocer tonos y mandar la acción por CAN al Zumo | `SecondDelivery/dsp/` + `PicoLPBridge/audio.c` (sobre el avance de Agustín): FIR multibanda, banco IIR, Goertzel, validación; 1250 Hz → P2 y 1750 Hz → P10 por WP_GOTO (0x110). Banco en PC listo (`make test`, `make graficas`). Probado en el lab (28/11): P2 y P10 OK, 10/10 aciertos hasta −5 dB y 0/10 a −10 dB, FIR 8.77 µs/muestra (audio 16.3 % del núcleo 1) | Sistema 2 |
-| 7 | Función innovadora: GUI para ir a un waypoint | `SecondDelivery/gui/` + `goto_wp.c` + IDs 0x110/0x111; falta probar en pista, definir la acción al llegar y la aprobación del profesor | Sistema 3 |
+| 6 | Micrófono: muestreo, filtrado de ruido, reconocer tonos y mandar la acción por CAN al Zumo | `SecondDelivery/dsp/` + `PicoLPBridge/audio.c` (sobre el avance de Agustín): FIR multibanda, banco IIR, Goertzel, validación; el tono va al Zumo por WP_TONE (0x112): 1250 Hz = adelante, 1750 Hz = atrás (antes mandaban a P2 y P10). Banco en PC listo (`make test`, `make graficas`). Probado en el lab (28/11): P2 y P10 OK, 10/10 aciertos hasta −5 dB y 0/10 a −10 dB, FIR 8.77 µs/muestra (audio 16.3 % del núcleo 1) | Sistema 2 |
+| 7 | Función innovadora: GUI para ir a un waypoint, con el sentido elegido por tono | `SecondDelivery/gui/` + `goto_wp.c` + IDs 0x110/0x111/0x112: clic en un punto, el Zumo espera el tono (1250 Hz adelante, 1750 Hz atrás) y, si mira al otro lado, gira 180° sobre su eje y sigue la pista al revés. Probado en `sim/` (`make test`); falta probarlo en pista (sobre todo el giro y los arcos al revés), definir la acción al llegar y la aprobación del profesor | Sistema 3 |
 | 8 | Pruebas unitarias con criterio pass/fail | `alpha_test.c` y `sim/` existen pero no son pruebas unitarias formales | Unitarias (≥2) |
 | 9 | Firmware integrado del Zumo (modos: vuelta LP, radio/α, comandos por tono) | Cada función es un proyecto aparte | Sistema 1–3 |
 

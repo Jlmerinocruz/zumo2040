@@ -25,6 +25,7 @@
 //      ajustan dos ganancias (g_v, g_ω) por mínimos cuadrados con olvido; el comando a
 //      las orugas se divide entre ellas.
 //   5. Al terminar el último tramo (llegar a P14) se detiene.
+//   6. La misma ruta se puede armar en sentido contrario (step = −1 en follower_init).
 #ifndef FOLLOWER_H
 #define FOLLOWER_H
 
@@ -127,8 +128,10 @@ typedef struct {
 follower_params_t follower_default_params(void);
 
 // Arma los tramos de una vuelta completa empezando en el waypoint start_idx.
+// step = +1: en el sentido de la vuelta (P14 → P1 → P2 …); step = −1: al revés
+// (P14 → P13 → P12 …), para tomar el camino corto después de girar (goto_wp.h).
 void follower_init(follower_t *f, const follower_params_t *p,
-                   const waypoint_t *wp, int n_wp, int start_idx);
+                   const waypoint_t *wp, int n_wp, int start_idx, int step);
 
 // Procesa una pose nueva de la cámara. dt = tiempo desde la llamada anterior a
 // follower_update o follower_tick (s). Devuelve las velocidades de las orugas en m/s.

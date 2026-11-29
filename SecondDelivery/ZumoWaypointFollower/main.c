@@ -26,8 +26,11 @@
 // ~10-15 cm durante un recorrido (vuelta o GOTO), el Zumo frena, prende los
 // intermitentes del frente y pita; cuando se quita, sigue la ruta. Umbral en obstacle.h.
 //
-// GUI de la PC (función innovadora): CAN WP_GOTO (0x110) = ir a un waypoint siguiendo
-// la pista o alto; el Zumo responde con WP_STATUS (0x111). Ver lp_can.h y ../gui/.
+// GUI de la PC (función innovadora): CAN WP_GOTO (0x110) = ir a un waypoint o alto; el
+// Zumo responde con WP_STATUS (0x111). Con un destino nuevo se queda quieto hasta oír un
+// tono del micrófono de la Pico (WP_TONE, 0x112) que elige el sentido: tono 1 (1250 Hz) =
+// adelante (el de la vuelta), tono 2 (1750 Hz) = atrás. Si mira hacia el otro lado, gira
+// 180° sobre su eje antes de arrancar (goto_wp.h). Ver lp_can.h y ../gui/.
 //
 // Salida serial: líneas "L,..." en CSV para graficar la trayectoria
 // (ver ../analysis/plot_route.py).
@@ -81,6 +84,8 @@
 #define BURST_WAIT_US  20000u   // tiempo para juntar la ráfaga y usar solo la última pose
 #define TICK_US        20000u   // periodo del control entre poses (follower_tick)
 #define POSE_ABORT_MS  3000
+#define PIVOT_MAX_MS   10000    // giro sobre su eje: si no termina en esto, se detiene
+#define WAIT_REPEAT_MS 2000     // repite WP_WAIT_TONE por si la GUI se abrió después
 // Distancia máxima a P14 para aceptar el arranque (evita arrancar mal colocado).
 #define START_TOL_M    0.10f
 #define CAL_C1         1500     // dos velocidades para obtener K y la zona muerta
@@ -100,8 +105,13 @@ static uint32_t last_pose_us = 0;   // hora de llegada al MCP2515
 // WP_GOTO recibido y aún no atendido: -1 = ninguno, 0 = alto, 1..14 = destino.
 static int goto_req = -1;
 
-// Tiempo de cálculo del seguidor: con cada pose nueva y entre poses (follower_tick).
-static exec_time_t et_pose = EXEC_TIME("control_pose"), et_tick = EXEC_TIME("control_tick");
+// Tiempo de cálculo del seguidor (con cada pose nueva y entre poses, follower_tick), del
+// plan de las dos rutas y del control del giro sobre su eje.
+static exec_time_t et_pose = EXEC_TIME("control_pose"), et_tick = EXEC_TIME("control_tick"),
+                   et_plan = EXEC_TIME("ruta_plan"), et_pivot = EXEC_TIME("giro");
+
+// Último WP_STATUS: estado, destino y la ruta que lleva (para la GUI).
+static wp_status_t status;
 
 static uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
 // Espera cediendo el núcleo a otras tareas (o a IDLE).
@@ -131,6 +141,19 @@ static int32_t to_counts(float v) {
 
 static void set_wheels(float v_left, float v_right) {
     motors_set_speeds(to_counts(v_left), to_counts(v_right));
+}
+
+static void report(wp_state_t state, uint8_t waypoint) {
+    status.state = state;
+    status.waypoint = waypoint;
+    comm_send_status(&status);
+}
+
+// Sentido dir y largo de las dos rutas del plan para los siguientes WP_STATUS.
+static void set_route_info(const goto_plan_t *pl, int dir) {
+    status.reverse = (uint8_t)(dir == GOTO_REV);
+    status.fwd_cm = (uint16_t)lroundf(pl->len[GOTO_FWD] * 100.0f);
+    status.rev_cm = (uint16_t)lroundf(pl->len[GOTO_REV] * 100.0f);
 }
 
 static void wait_release_a(void) { while (button_a_is_pressed()) delay_ms(10); delay_ms(50); }
@@ -272,7 +295,6 @@ static bool run_route(follower_t *f, uint8_t dest, float *t_s) {
     log_printf("L,t_ms,x,y,theta_deg,seg,t,ey_mm,vl,vr\n");
 
     update_pose();                                 // descarta lo que llegó durante la espera
-    rtos_stats_report(NULL);                       // los tiempos se miden desde aquí
     uint32_t t0 = time_us_32(), call_us = t0;
     lap_stats_t st = { .replaced0 = comm_replaced_poses(), .dropped0 = comm_dropped_logs() };
     int last_seg = -1;
@@ -289,11 +311,11 @@ static bool run_route(follower_t *f, uint8_t dest, float *t_s) {
                 paused = true;                     // al quitarlo arranca con la siguiente pose
                 log_printf("# OBSTACULO al frente (nivel %u de %d, tramo %d): detenido\n",
                            comm_front_level(), OBST_LEVELS, f->cur);
-                comm_send_status(WP_OBSTACLE, dest);
+                report(WP_OBSTACLE, dest);
             } else {
                 clear_us = time_us_32();
                 log_printf("# obstaculo retirado\n");
-                comm_send_status(WP_MOVING, dest);
+                report(WP_MOVING, dest);
             }
         }
         if (blocked) pending = false;              // no usar poses de mientras estaba detenido
@@ -381,13 +403,15 @@ static bool run_route(follower_t *f, uint8_t dest, float *t_s) {
 static void run_lap(void) {
     follower_params_t p = route_params();
     static follower_t f;
-    follower_init(&f, &p, WAYPOINTS, WAYPOINT_COUNT, WAYPOINT_START);
+    follower_init(&f, &p, WAYPOINTS, WAYPOINT_COUNT, WAYPOINT_START, 1);
+    status = (wp_status_t){0};
 
     log_printf("Vuelta: inicio en P%d, v_recta=%.2f v_arco=%.2f m/s, bat=%u mV, "
                "K=%.0f DEAD=%.0f WB=%.3f. Arranca en 1 s...\n",
                WAYPOINT_START + 1, V_STRAIGHT, V_ARC, battery_get_level_millivolts(),
                motor_k, motor_dead, wheel_base);
     delay_ms(1000);
+    rtos_stats_report(NULL);                       // los tiempos se miden desde aquí
     float t_s;
     if (run_route(&f, WAYPOINT_START + 1, &t_s))
         log_printf("# FIN en P%d. Tiempo de vuelta: %.2f s\n", WAYPOINT_START + 1, t_s);
@@ -403,42 +427,143 @@ static void on_arrival(int waypoint) {
     }
 }
 
-// Va al waypoint (1..14) siguiendo la pista desde donde esté el Zumo.
+static const char *const SENTIDO[2] = {"adelante", "atras"};
+
+// Destino nuevo: quieto hasta oír el tono que elige el sentido. Devuelve GOTO_FWD o
+// GOTO_REV, o -1 si se canceló (botón B o WP_GOTO nuevo).
+static int wait_tone(const goto_plan_t *pl, uint8_t waypoint) {
+    uint8_t tone;
+    comm_take_tone(&tone);                         // descarta tonos de antes del destino
+    set_route_info(pl, pl->facing);
+    log_printf("# ESPERANDO TONO: 1250 Hz = adelante (%.2f m), 1750 Hz = atras (%.2f m)\n",
+               pl->len[GOTO_FWD], pl->len[GOTO_REV]);
+    uint32_t last_sent = 0;
+    while (true) {
+        update_pose();
+        update_goto();
+        if (now_ms() - last_sent >= WAIT_REPEAT_MS) {
+            last_sent = now_ms();
+            report(WP_WAIT_TONE, waypoint);
+        }
+        if (comm_take_tone(&tone)) {
+            if (tone == WP_TONE_FWD || tone == WP_TONE_REV) {
+                int dir = (tone == WP_TONE_FWD) ? GOTO_FWD : GOTO_REV;
+                log_printf("# tono %u: %s\n", tone, SENTIDO[dir]);
+                return dir;
+            }
+            log_printf("# WP_TONE %u desconocido\n", tone);
+        }
+        if (button_b_is_pressed()) {
+            log_printf("# ALTO: boton B mientras esperaba el tono\n");
+            wait_release_b();
+            return -1;
+        }
+        if (goto_req >= 0) {
+            log_printf("# ALTO: WP_GOTO %d desde la GUI mientras esperaba el tono\n", goto_req);
+            return -1;
+        }
+        delay_ms(5);
+    }
+}
+
+// Gira sobre su eje hasta el rumbo goal con la cámara. Devuelve false si se detuvo
+// antes: botón B, WP_GOTO nuevo, sin pose o más de PIVOT_MAX_MS.
+static bool run_pivot(float goal, uint8_t waypoint) {
+    report(WP_TURNING, waypoint);
+    update_pose();
+    pivot_t pv;
+    pivot_start(&pv, last_pose.theta, goal);
+    log_printf("# GIRO: de %.0f a %.0f deg\n", last_pose.theta * 57.2958f, goal * 57.2958f);
+    uint32_t t0 = time_us_32(), prev_us = last_pose_us;
+    bool pending = false;
+    while (true) {
+        pending |= update_pose();
+        update_goto();
+        // Igual que en run_route: de una ráfaga de poses solo se usa la última.
+        if (pending && time_us_32() - last_pose_us >= BURST_WAIT_US) {
+            pending = false;
+            exec_begin(&et_pivot);
+            float vl, vr;
+            bool turning = pivot_update(&pv, last_pose.theta, (last_pose_us - prev_us) / 1e6f,
+                                        CAM_LATENCY, &vl, &vr);
+            prev_us = last_pose_us;
+            set_wheels(vl, vr);
+            exec_end(&et_pivot);
+            if (!turning) {
+                log_printf("# giro listo en %.1f s (rumbo %.0f deg)\n",
+                           (time_us_32() - t0) / 1e6f, last_pose.theta * 57.2958f);
+                return true;
+            }
+        }
+        const char *why = NULL;
+        if (pose_age_ms() > POSE_TIMEOUT_MS) why = "sin pose de la camara";
+        else if ((time_us_32() - t0) / 1000u > PIVOT_MAX_MS) why = "no termino a tiempo";
+        else if (goto_req >= 0) why = "WP_GOTO desde la GUI";
+        else if (button_b_is_pressed()) { why = "boton B"; wait_release_b(); }
+        if (why) {
+            motors_set_speeds(0, 0);
+            log_printf("# ALTO durante el giro: %s\n", why);
+            return false;
+        }
+        delay_ms(1);
+    }
+}
+
+// Va al waypoint (1..14) en el sentido que diga el tono; si mira hacia el otro lado,
+// primero gira 180° sobre su eje.
 static void run_goto(int waypoint) {
     static follower_t f;
     follower_params_t p = route_params();
+    status = (wp_status_t){0};
     update_pose();
     if (!have_pose || pose_age_ms() > POSE_TIMEOUT_MS) {
         log_printf("GOTO P%d: no hay pose reciente; no arranco.\n", waypoint);
-        comm_send_status(WP_REJECTED, (uint8_t)waypoint);
+        report(WP_REJECTED, (uint8_t)waypoint);
         return;
     }
-    switch (goto_plan(&f, &p, &last_pose, waypoint - 1)) {
+    rtos_stats_report(NULL);   // los tiempos (plan, espera, giro y recorrido) desde aquí
+    goto_plan_t plan;
+    exec_begin(&et_plan);
+    goto_result_t r = goto_plan(&p, &last_pose, waypoint - 1, &plan);
+    exec_end(&et_plan);
+    switch (r) {
     case GOTO_OK:
         break;
     case GOTO_ALREADY_THERE:
         log_printf("GOTO P%d: ya estoy ahi.\n", waypoint);
-        comm_send_status(WP_ARRIVED, (uint8_t)waypoint);
+        report(WP_ARRIVED, (uint8_t)waypoint);
         on_arrival(waypoint);
         return;
     case GOTO_OFF_ROUTE:
         log_printf("GOTO P%d: estoy a mas de %.0f cm de la pista; no arranco.\n",
                    waypoint, GOTO_ROUTE_TOL_M * 100.0f);
-        comm_send_status(WP_REJECTED, (uint8_t)waypoint);
+        report(WP_REJECTED, (uint8_t)waypoint);
         return;
     case GOTO_BAD_TARGET:
         log_printf("GOTO P%d: destino invalido (1..%d).\n", waypoint, WAYPOINT_COUNT);
         return;
     }
-    log_printf("GOTO P%d: desde P%d, %d tramos.\n", waypoint, f.seg[0].from + 1, f.n_seg);
-    comm_send_status(WP_MOVING, (uint8_t)waypoint);
+    log_printf("GOTO P%d: en el tramo que sale de P%d, mirando hacia %s.\n", waypoint,
+               plan.seg + 1, SENTIDO[plan.facing]);
+    motors_set_speeds(0, 0);
+    int dir = wait_tone(&plan, (uint8_t)waypoint);
+    if (dir < 0) { report(WP_STOPPED, (uint8_t)waypoint); return; }
+    set_route_info(&plan, dir);
+    if (dir != plan.facing && !run_pivot(plan.heading[dir], (uint8_t)waypoint)) {
+        report(WP_STOPPED, (uint8_t)waypoint);
+        return;
+    }
+    goto_build(&f, &p, &plan, dir);
+    log_printf("GOTO P%d: desde P%d, %d tramos hacia %s.\n", waypoint, f.seg[0].from + 1,
+               f.n_seg, SENTIDO[dir]);
+    report(WP_MOVING, (uint8_t)waypoint);
     float t_s;
     if (run_route(&f, (uint8_t)waypoint, &t_s)) {
         log_printf("# FIN en P%d. Tiempo: %.2f s\n", waypoint, t_s);
-        comm_send_status(WP_ARRIVED, (uint8_t)waypoint);
+        report(WP_ARRIVED, (uint8_t)waypoint);
         on_arrival(waypoint);
     } else {
-        comm_send_status(WP_STOPPED, (uint8_t)waypoint);
+        report(WP_STOPPED, (uint8_t)waypoint);
     }
 }
 
@@ -449,10 +574,11 @@ static void control_task_fn(void *arg) {
 
     static follower_t preview;
     follower_params_t p = follower_default_params();
-    follower_init(&preview, &p, WAYPOINTS, WAYPOINT_COUNT, WAYPOINT_START);
+    follower_init(&preview, &p, WAYPOINTS, WAYPOINT_COUNT, WAYPOINT_START, 1);
     print_route(&preview);
     log_printf("A = correr vuelta, B 3 s = calibrar, B durante un recorrido = paro, "
-               "GUI = ir a un waypoint (CAN 0x%03X)\n", WP_GOTO_ID);
+               "GUI = ir a un waypoint (CAN 0x%03X), tono = adelante o atras (CAN 0x%03X)\n",
+               WP_GOTO_ID, WP_TONE_ID);
 
     const waypoint_t *w0 = &WAYPOINTS[WAYPOINT_START];
     uint32_t last_print = 0;
@@ -483,10 +609,13 @@ static void control_task_fn(void *arg) {
                            WAYPOINT_START + 1, w0->x, w0->y);
             else run_lap();
         }
+        uint8_t tone;
+        if (comm_take_tone(&tone))
+            log_printf("# tono %u ignorado: primero elige un destino en la GUI\n", tone);
         while (goto_req >= 0) {                    // WP_GOTO de la GUI (alto u otro destino)
             int wp = goto_req;
             goto_req = -1;
-            if (wp == 0) comm_send_status(WP_IDLE, 0);
+            if (wp == 0) { status = (wp_status_t){0}; report(WP_IDLE, 0); }
             else run_goto(wp);
         }
         // Calibrar solo si B se mantiene 3 s. Prueba 17/11 (vuelta 3): un toque de B en
@@ -514,6 +643,8 @@ int main(void) {
     comm_start();
     exec_register(&et_pose);
     exec_register(&et_tick);
+    exec_register(&et_plan);
+    exec_register(&et_pivot);
     xTaskCreateAffinitySet(control_task_fn, "control", STACK_CONTROL, NULL, PRIO_CONTROL,
                            1u << 0, NULL);
     vTaskStartScheduler();   // no regresa

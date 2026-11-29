@@ -1,11 +1,13 @@
 # Módulo DSP: tonos de comando con el micrófono (Sistema 2)
 
-El micrófono MAX4466 de la PCB (GP26/ADC0 de la Pico 2 W) escucha dos tonos de comando, uno por campo de cultivo. Cuando un tono pasa todos los criterios, la Pico manda al Zumo a ese campo con el `WP_GOTO` (0x110) que ya usa la GUI:
+El micrófono MAX4466 de la PCB (GP26/ADC0 de la Pico 2 W) escucha dos tonos de comando. Cuando un tono pasa todos los criterios, la Pico se lo manda al Zumo con `WP_TONE` (0x112). Después de elegir un destino en la GUI, el Zumo espera quieto el tono que decide el sentido (ver "Función innovadora" en `../README.md`):
 
-| Tono | Campo | Destino |
+| Tono | Botón de la GUI | Sentido |
 |---|---|---|
-| 1250 Hz | 1 | P2 (lado izquierdo de la pista) |
-| 1750 Hz | 2 | P10 (lado derecho de la pista) |
+| 1250 Hz | ADELANTE | el de la vuelta (hacia los picos de la "M") |
+| 1750 Hz | ATRÁS | el contrario; si mira hacia el otro lado, gira 180° antes |
+
+Hasta el 28/11 los tonos mandaban al Zumo a P2 y P10 con `WP_GOTO`; la detección (filtros, Goertzel y criterios) no cambió, solo lo que hace el Zumo con el tono.
 
 Parte del avance de Agustín (`Oido_Agustin.c`, 22/11): ADC a 16 kHz exactos, los dos tonos, Goertzel en ventanas de 512, umbral calibrado en silencio, dominio de 4× sobre el otro tono, confirmación de 5 ventanas y la FFT radix-2 (`fft.c`). Aquí se agregan los dos filtros, la estimación de SNR, el banco de pruebas con ruido y la integración con FreeRTOS y el CAN.
 
@@ -137,22 +139,22 @@ La tarea `audio` (núcleo 1, prioridad 5) procesa cada bloque de 256 muestras co
 
 ```
 A,t_ms,vpp,dc,canal_activo,ver_sin,snr_sin,ver_fir,snr_fir,ver_iir,snr_iir   (1 de cada 8 ventanas)
-# TONO 1 (1250 Hz, canal fir) -> campo 1 -> WP_GOTO P2
+# TONO 1 (1250 Hz, canal fir) -> WP_TONE: adelante
 # 2 s: audio bloques=125 (deben ser 125) atrasos_dma=0 ventanas_perdidas=0
 E,dsp_fir,n,prom_us,max_us,...      prom_us / 256 = µs por muestra; cada 10 s con los demás tiempos
 ```
 
 Cada vez que se confirma un tono, la Pico vuelca sola la FFT de la ventana siguiente (el tono sigue sonando), así no hay que atinarle con la tecla. Teclas del monitor serial: `0`/`1`/`2` cambian el canal que manda el comando (sin filtro, FIR o IIR), `k` vuelve a calibrar el silencio, `f` vuelca la FFT de una ventana (líneas `F,k,hz,cruda_db,fir_db,iir_db`, se grafican igual que los `.m` de Agustín) y `c` captura 1 s de muestras crudas (líneas `M,valor`). Esa captura se puede contaminar en la PC con `LIMPIA=captura.txt ./banco espectro 0` (se guardan solo los números de las líneas `M,`).
 
-La GUI (`../gui/elegir_waypoint.py`) tiene los botones CAMPO 1 / CAMPO 2 que tocan el tono por la bocina, recibe `TONO t n` y marca el destino. Para eso manda `HOLA` cada 2 s, así la Pico sabe a dónde mandarlo aunque no se haya elegido ningún punto.
+La GUI (`../gui/elegir_waypoint.py`) tiene los botones ADELANTE / ATRÁS que tocan el tono por la bocina y recibe `TONO t` (lo anota en su registro). Para eso manda `HOLA` cada 2 s, así la Pico sabe a dónde mandarlo aunque no se haya elegido ningún punto.
 
 **FFT real (28/11, CAMPO 2 sin ruido por la bocina de la laptop, `datos/fft_pico_campo2.txt`):** el tono de 1750 Hz llega a −35.7 dB y el piso del micrófono queda en −75 a −90 dB. A la salida del FIR, el ruido fuera de las bandas baja a −140 dB, y a la del IIR a −165/−180 dB; en el punto medio entre tonos (1500 Hz) quedan en −122 y −124 dB, contra −89 dB del micrófono. El tono pasa igual por los dos (0 dB de pérdida). Se grafica con `uv run graficas.py datos/fft_pico_campo2.txt`.
 
 ![FFT medida en la Pico](figuras/fft_pico_campo2.png)
 
-**Aciertos con ruido en el laboratorio (28/11):** 5 intentos por tono y nivel, con los botones de la GUI por la bocina de la laptop y el canal FIR mandando el comando.
+**Aciertos con ruido en el laboratorio (28/11):** 5 intentos por tono y nivel, con los botones de la GUI por la bocina de la laptop y el canal FIR mandando el comando (entonces los tonos mandaban a P2 y P10).
 
-| Nivel de ruido | CAMPO 1 (1250 Hz → P2) | CAMPO 2 (1750 Hz → P10) | Total |
+| Nivel de ruido | Tono 1 (1250 Hz) | Tono 2 (1750 Hz) | Total |
 |---|---|---|---|
 | Sin ruido | 5/5 | 5/5 | 10/10 |
 | 0 dB | 5/5 | 5/5 | 10/10 |
@@ -164,6 +166,6 @@ Cubre el rango que pide el PDF (+10 a −5 dB) sin fallas ni comandos falsos. En
 ### Prueba en el laboratorio
 1. Cargar `PicoLPBridge` (una sola placa por USB). Dejar 1 s en silencio al arrancar (calibración); si hubo ruido, presionar `k`.
 2. Abrir el monitor serial. Con la tecla `f` y un tono sonando deben verse picos en 1250 o 1750 Hz en `cruda_db`, y el ruido entre ellos debe quedar bajo en `fir_db` e `iir_db`. Revisar que `vpp` no llegue a ~4000 (saturación del ADC) y que `dc` ande cerca de 2048.
-3. En la GUI, botones **CAMPO 1** / **CAMPO 2** (tarjeta *Micrófono*): suenan por la bocina de la laptop 3 s del tono, sin ruido o con AWGN + factory1 + volvo a 0, −5 o −10 dB (`../gui/audio/`, hechos con `./banco wav`). Con CAMPO 1 debe aparecer `# TONO 1 ... P2` en el serial, la GUI marca P2 y el Zumo va a P2; con CAMPO 2, a P10. Repetir con 0 dB y −10 dB y anotar los aciertos de cada canal (columnas `ver_*`).
+3. En la GUI, botones **ADELANTE** / **ATRÁS** (tarjeta *Micrófono*): suenan por la bocina de la laptop 3 s del tono, sin ruido o con AWGN + factory1 + volvo a 0, −5 o −10 dB (`../gui/audio/`, hechos con `./banco wav`; los archivos se siguen llamando `campo1_*` y `campo2_*`). Con ADELANTE debe aparecer `# TONO 1 ... adelante` en el serial y `TONO 1` en el registro de la GUI; si había un destino esperando, el Zumo arranca hacia adelante. Repetir con 0 dB y −10 dB y anotar los aciertos de cada canal (columnas `ver_*`).
 4. Copiar un bloque de líneas `T,`, `C,` y `E,` (cada 10 s) para la tabla de tiempos del reporte.
-5. Confirmar que la vuelta con el botón A y los obstáculos siguen igual: el Zumo no cambió, y en la Pico `can` sigue en el núcleo 1, por debajo de `audio`.
+5. Confirmar que la vuelta con el botón A y los obstáculos siguen igual (en la Pico `can` sigue en el núcleo 1, por debajo de `audio`).

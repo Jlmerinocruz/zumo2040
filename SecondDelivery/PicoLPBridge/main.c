@@ -9,12 +9,14 @@
 // También es el puente de la GUI de la PC para ir a un waypoint (../gui/):
 //   UDP 5002 "GOTO n" (n = 1..14) o "STOP" -> CAN WP_GOTO  ID 0x110 DLC 1 (byte 0 = n, 0 = alto)
 //     y contesta "OK GOTO n" / "OK STOP" si el Zumo dio ACK, o "ERR CAN" si no.
-//   CAN WP_STATUS ID 0x111 DLC 2 (estado, waypoint) -> UDP "ESTADO e n" a la GUI
-//     (la dirección que mandó el último comando; "HOLA" solo registra la dirección).
+//   CAN WP_STATUS ID 0x111 DLC 7 (estado, waypoint, sentido, largo hacia adelante y
+//     hacia atrás en cm) -> UDP "ESTADO e n s f r" a la GUI (la dirección que mandó el último
+//     comando; "HOLA" solo registra la dirección).
 //
 // Y escucha el micrófono (MAX4466 en GP26, audio.c y ../dsp/): un tono de comando
-// confirmado manda al Zumo al campo de cultivo de ese tono con el mismo WP_GOTO
-// (1250 Hz -> P2, campo 1; 1750 Hz -> P10, campo 2) y avisa a la GUI con "TONO n".
+// confirmado va al Zumo como CAN WP_TONE ID 0x112 DLC 1 (byte 0 = 1 o 2) y se avisa a la
+// GUI con "TONO t". Con un destino nuevo el Zumo espera quieto el tono que elige el
+// sentido: 1250 Hz = adelante (el de la vuelta), 1750 Hz = atrás.
 //
 // Reparto entre núcleos, con FreeRTOS SMP (cada tarea fija a un núcleo):
 //   núcleo 0: WiFi y lwIP. Tareas del SDK: la del chip WiFi (async_context, "cyw43") y
@@ -31,7 +33,7 @@
 // Sincronización: colas de FreeRTOS. Del núcleo 0 al 1 van las poses y los WP_GOTO de la
 // GUI (y una notificación para despertar a can); del 1 al 0, las respuestas para la GUI
 // (texto) que manda net por UDP y las ventanas del micrófono que imprime monitor. Un tono
-// confirmado pasa de audio a can por la misma cola de los WP_GOTO de la GUI. lwIP se usa
+// confirmado pasa de audio a can por su propia cola (tone_q). lwIP se usa
 // fuera de tcpip_thread solo entre cyw43_arch_lwip_begin()/end(). Los contadores los escribe una sola tarea y las demás
 // solo los leen. El watchdog (3 s) solo se alimenta si can y net siguen vivas.
 //
@@ -71,7 +73,9 @@
 #define WP_GOTO_ID    0x110
 #define WP_GOTO_DLC   1
 #define WP_STATUS_ID  0x111
-#define WP_STATUS_DLC 2
+#define WP_STATUS_DLC 7
+#define WP_TONE_ID    0x112
+#define WP_TONE_DLC   1
 #define WAYPOINT_COUNT 14
 #define GUI_QUEUE_LEN 4
 #define MAX_RX_FRAMES 4       // por pasada, como en el Zumo
@@ -81,8 +85,8 @@
 #define STATS_MS      10000   // tiempos de FreeRTOS (rtos_stats.h)
 #define AUDIO_CADA    8       // imprime 1 de cada 8 ventanas del micrófono (256 ms)
 
-// Waypoint destino de cada campo de cultivo (tono 0 = 1250 Hz, tono 1 = 1750 Hz).
-static const uint8_t WP_CAMPO[TONOS_COUNT] = { 2, 10 };
+// Sentido que elige cada tono en el Zumo (ver lp_can.h del Zumo).
+static const char *const TONO_ACCION[TONOS_COUNT] = { "adelante", "atras" };
 
 // Tareas. La prioridad solo compite entre tareas del mismo núcleo.
 #define CORE0         (1u << 0)
@@ -103,10 +107,11 @@ typedef struct {
 
 static QueueHandle_t pose_q;   // tcpip_thread -> can
 static QueueHandle_t goto_q;   // tcpip_thread -> can, byte del WP_GOTO (0 = alto)
+static QueueHandle_t tone_q;   // audio -> can, tono confirmado (1 o 2)
 static QueueHandle_t reply_q;  // can -> net, texto para la GUI
 static TaskHandle_t can_task;
 
-typedef struct { char text[24]; } gui_reply_t;
+typedef struct { char text[32]; } gui_reply_t;   // "ESTADO e n s f r" cabe holgado
 
 // Contadores acumulados. Cada uno lo escribe una sola tarea.
 static volatile uint32_t n_rx, n_nomarker;          // tcpip_thread
@@ -256,13 +261,19 @@ static void push_reply(const char *text) {
     xQueueSend(reply_q, &r, 0);
 }
 
-// Tono confirmado (tarea audio, núcleo 1): el campo de ese tono como destino del Zumo.
+// Tono confirmado (tarea audio, núcleo 1): se le pasa a can para mandarlo al Zumo.
 static void on_tono(int tono) {
-    uint8_t wp = WP_CAMPO[tono];
+    uint8_t t = (uint8_t)(tono + 1);
+    if (xQueueSend(tone_q, &t, 0) == pdTRUE) xTaskNotifyGive(can_task);
+}
+
+// WP_TONE hacia el Zumo; avisa a la GUI "TONO t" (o "ERR CAN" si nadie dio ACK).
+static void send_tone(uint8_t t) {
+    can_frame_t frame = { .id = WP_TONE_ID, .dlc = WP_TONE_DLC, .data = { t } };
     char text[24];
-    snprintf(text, sizeof text, "TONO %d %u", tono + 1, wp);
+    if (!(can_ok && mcp2515_send_message(&frame))) snprintf(text, sizeof text, "ERR CAN");
+    else snprintf(text, sizeof text, "TONO %u", t);
     push_reply(text);
-    if (xQueueSend(goto_q, &wp, 0) == pdTRUE) xTaskNotifyGive(can_task);
 }
 
 // WP_GOTO de la GUI (o de un tono) hacia el Zumo; contesta si dio ACK.
@@ -280,8 +291,9 @@ static void read_status(void) {
     can_frame_t rx;
     for (int n = 0; n < MAX_RX_FRAMES && mcp2515_read_message(&rx); n++) {
         if (rx.id != WP_STATUS_ID || rx.dlc < WP_STATUS_DLC) continue;
-        char text[24];
-        snprintf(text, sizeof text, "ESTADO %u %u", rx.data[0], rx.data[1]);
+        char text[32];
+        snprintf(text, sizeof text, "ESTADO %u %u %u %u %u", rx.data[0], rx.data[1], rx.data[2],
+                 (unsigned)((rx.data[3] << 8) | rx.data[4]), (unsigned)((rx.data[5] << 8) | rx.data[6]));
         push_reply(text);
     }
 }
@@ -315,6 +327,7 @@ static void can_task_fn(void *arg) {
         }
         uint8_t wp;
         while (xQueueReceive(goto_q, &wp, 0) == pdTRUE) send_goto(wp);
+        while (xQueueReceive(tone_q, &wp, 0) == pdTRUE) send_tone(wp);
         if (can_ok && !gpio_get(pins.irq)) read_status();
         pose_t p;
         while (xQueueReceive(pose_q, &p, 0) == pdTRUE) {
@@ -399,8 +412,8 @@ static void print_audio(void) {
         int cmd = w.v[w.activo].comando;
         if (n++ % AUDIO_CADA == 0 || cmd >= 0) print_ventana(&w);
         if (cmd >= 0)
-            printf("# TONO %d (%.0f Hz, canal %s) -> campo %d -> WP_GOTO P%u\n", cmd + 1,
-                   TONOS_HZ[cmd], FILTRO_NOMBRE[w.activo], cmd + 1, WP_CAMPO[cmd]);
+            printf("# TONO %d (%.0f Hz, canal %s) -> WP_TONE: %s\n", cmd + 1,
+                   TONOS_HZ[cmd], FILTRO_NOMBRE[w.activo], TONO_ACCION[cmd]);
     }
 }
 
@@ -534,6 +547,7 @@ int main(void) {
 
     pose_q = xQueueCreate(POSE_QUEUE_LEN, sizeof(pose_t));
     goto_q = xQueueCreate(GUI_QUEUE_LEN, sizeof(uint8_t));
+    tone_q = xQueueCreate(GUI_QUEUE_LEN, sizeof(uint8_t));
     reply_q = xQueueCreate(GUI_QUEUE_LEN, sizeof(gui_reply_t));
     exec_register(&et_json);
     exec_register(&et_pose);

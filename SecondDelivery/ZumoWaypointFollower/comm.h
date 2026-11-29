@@ -12,6 +12,7 @@
 //
 //   can     --(cola de poses, con la hora de llegada)--> control
 //   can     --(cola de WP_GOTO de la GUI)--------------> control
+//   can     --(cola de WP_TONE del micrófono)-----------> control
 //   control --(cola de telemetría: muestras y texto)----> log --> printf
 //   control --(cola de frames CAN a enviar: WP_STATUS)--> can --> MCP2515
 //
@@ -55,9 +56,13 @@ uint32_t comm_replaced_poses(void);
 // desde la llamada anterior.
 bool comm_take_goto(uint8_t *waypoint);
 
+// Último WP_TONE del micrófono (1 o 2); false si no llegó ninguno desde la llamada
+// anterior.
+bool comm_take_tone(uint8_t *tone);
+
 // Manda WP_STATUS por CAN (lo envía la tarea can). Nunca bloquea: con la cola llena
 // se descarta y se avisa por serial.
-void comm_send_status(wp_state_t state, uint8_t waypoint);
+void comm_send_status(const wp_status_t *st);
 
 // Obstáculo al frente (con histéresis, ver obstacle.h) y el último nivel medido.
 bool comm_obstacle(void);
