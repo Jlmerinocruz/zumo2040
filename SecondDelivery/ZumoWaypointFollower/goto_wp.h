@@ -52,8 +52,8 @@ void goto_build(follower_t *f, const follower_params_t *p, const goto_plan_t *pl
 
 // ---- Giro sobre su eje (antes de tomar la ruta en el otro sentido) ----
 #define PIVOT_TOL_RAD  0.17f   // ~10°: el seguidor corrige lo que falte
-#define PIVOT_V_MIN    0.07f   // m/s por oruga (arriba de la zona muerta al pivotear)
-#define PIVOT_V_MAX    0.12f
+#define PIVOT_V_MIN    0.12f   // m/s por oruga: con 0.07 (1340 cuentas) no vencía la fricción al pivotear (lab 28/11)
+#define PIVOT_V_MAX    0.18f
 #define PIVOT_K        0.05f   // m/s por rad de error
 
 typedef struct {
