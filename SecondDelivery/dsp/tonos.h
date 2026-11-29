@@ -19,6 +19,13 @@
 
 #include <stdbool.h>
 
+// En la Pico, las funciones que corren con cada muestra van en RAM (CMakeLists.txt la
+// define como sección .time_critical), así no compiten por la caché de la flash con el
+// WiFi del otro núcleo. En la PC no hace nada.
+#ifndef TONOS_RAMFUNC
+#define TONOS_RAMFUNC
+#endif
+
 #define TONOS_FS_HZ      16000.0f   // 48 MHz / 3000 del ADC de la Pico 2 W
 #define TONOS_COUNT      2
 #define TONOS_VENTANA    512        // 32 ms; los dos tonos caen en bins exactos (k = 40 y 56)
@@ -28,7 +35,7 @@ extern const float TONOS_HZ[TONOS_COUNT];
 
 // FIR multibanda: una ventana de paso de TONOS_BANDA_HZ centrada en cada tono.
 #define FIR_ORDEN        256        // M; Hamming: Δf = 3.3·Fs/M = 206 Hz, τ = M/(2·Fs) = 8 ms
-#define FIR_TAPS         (FIR_ORDEN + 1)
+#define FIR_TAPS         (FIR_ORDEN + 1)   // FIR_ORDEN/2 debe ser múltiplo de 4 (fir_filtrar)
 #define TONOS_BANDA_HZ   100.0f     // ancho de cada banda de paso (FIR y IIR, -3 dB en el IIR)
 
 // Banco IIR: por tono, Butterworth de orden N = IIR_ORDEN_PROTO llevado a pasa-banda

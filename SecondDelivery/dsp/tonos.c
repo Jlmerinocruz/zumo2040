@@ -40,13 +40,20 @@ void fir_disenar(fir_t *f) {
 
 // Coeficientes simétricos (h[k] = h[M-k]): se suman primero las dos muestras que
 // comparten coeficiente, M/2 + 1 = 129 multiplicaciones en vez de 257.
-float fir_filtrar(fir_t *f, float x) {
+TONOS_RAMFUNC float fir_filtrar(fir_t *f, float x) {
     f->i = (f->i == 0) ? FIR_TAPS - 1 : f->i - 1;
     f->x[f->i] = f->x[f->i + FIR_TAPS] = x;
     const float *w = &f->x[f->i];   // w[k] = x[n-k]
-    float acc = f->h[FIR_ORDEN / 2] * w[FIR_ORDEN / 2];
-    for (int k = 0; k < FIR_ORDEN / 2; k++) acc += f->h[k] * (w[k] + w[FIR_ORDEN - k]);
-    return acc;
+    // Cuatro sumas parciales: cada multiplicación-acumulación ya no espera a la anterior
+    // (en el Cortex-M33 la cadena de una sola suma costaba ~11 µs por muestra).
+    float a0 = f->h[FIR_ORDEN / 2] * w[FIR_ORDEN / 2], a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+    for (int k = 0; k < FIR_ORDEN / 2; k += 4) {
+        a0 += f->h[k] * (w[k] + w[FIR_ORDEN - k]);
+        a1 += f->h[k + 1] * (w[k + 1] + w[FIR_ORDEN - k - 1]);
+        a2 += f->h[k + 2] * (w[k + 2] + w[FIR_ORDEN - k - 2]);
+        a3 += f->h[k + 3] * (w[k + 3] + w[FIR_ORDEN - k - 3]);
+    }
+    return (a0 + a1) + (a2 + a3);
 }
 
 double fir_magnitud(const fir_t *f, double hz) {
@@ -104,7 +111,7 @@ void iir_disenar(iir_banco_t *b) {
     }
 }
 
-static inline float biquad_paso(biquad_t *s, float x) {
+TONOS_RAMFUNC static inline float biquad_paso(biquad_t *s, float x) {
     float w = x - s->a1 * s->w1 - s->a2 * s->w2;
     float y = s->b0 * w + s->b1 * s->w1 + s->b2 * s->w2;
     s->w2 = s->w1;
@@ -112,7 +119,7 @@ static inline float biquad_paso(biquad_t *s, float x) {
     return y;
 }
 
-float iir_filtrar(iir_banco_t *b, float x) {
+TONOS_RAMFUNC float iir_filtrar(iir_banco_t *b, float x) {
     float y = 0.0f;
     for (int k = 0; k < TONOS_COUNT; k++) {
         float v = x;
@@ -148,7 +155,7 @@ void goertzel_init(goertzel_t *g, float hz) {
     g->s1 = g->s2 = 0.0f;
 }
 
-float goertzel_fin(goertzel_t *g) {
+TONOS_RAMFUNC float goertzel_fin(goertzel_t *g) {
     float p = g->s1 * g->s1 + g->s2 * g->s2 - g->coef * g->s1 * g->s2;
     g->s1 = g->s2 = 0.0f;
     return p > 0.0f ? p : 0.0f;
@@ -173,7 +180,7 @@ void canal_init(canal_t *c, filtro_t filtro) {
     canal_calibrar(c);
 }
 
-float canal_filtrar(canal_t *c, float x) {
+TONOS_RAMFUNC float canal_filtrar(canal_t *c, float x) {
     switch (c->filtro) {
     case FILTRO_FIR: return fir_filtrar(&c->f.fir, x);
     case FILTRO_IIR: return iir_filtrar(&c->f.iir, x);
@@ -225,7 +232,7 @@ static void validar(canal_t *c, ventana_t *v) {
     }
 }
 
-bool canal_muestra(canal_t *c, float x, ventana_t *v) {
+TONOS_RAMFUNC bool canal_muestra(canal_t *c, float x, ventana_t *v) {
     float y = c->y = canal_filtrar(c, x);
     for (int k = 0; k < TONOS_COUNT; k++) goertzel_paso(&c->g[k], y);
     c->suma_y2 += y * y;

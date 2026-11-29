@@ -116,9 +116,11 @@ En ningún punto hubo comandos falsos. Sin filtro, la SNR estimada es la de toda
 
 | Canal | MAC por muestra | Memoria del filtro | µs/muestra en la PC | µs/muestra en la Pico 2 W |
 |---|---|---|---|---|
-| Sin filtro | 3 (Goertzel ×2 + potencia) | 0 | 0.006 | pendiente (lab) |
-| FIR (M = 256, plegado) | 132 | 3088 B (257 coef. + búfer de 514) | 0.078 | pendiente (lab) |
-| IIR (8 bicuadráticas) | 43 | 224 B (5 coef. + 2 estados por sección) | 0.016 | pendiente (lab) |
+| Sin filtro | 3 (Goertzel ×2 + potencia) | 0 | 0.005 | 0.78 |
+| FIR (M = 256, plegado) | 132 | 3088 B (257 coef. + búfer de 514) | 0.026 | 11.0 (una sola suma) |
+| IIR (8 bicuadráticas) | 43 | 224 B (5 coef. + 2 estados por sección) | 0.014 | 2.38 |
+
+Medido en la Pico el 28/11 (líneas `E,dsp_*` ÷ 256, con la cámara y el CAN funcionando): la tarea `audio` usó el 23.3 % del núcleo 1 y el núcleo 0 quedó en 3.4 %. Mientras `audio` procesa un bloque, la tarea `can` espera (tiene menos prioridad): `can_pose` promedió 4.5 ms (máx 14.8 ms) por pose, contra un retardo de cámara de ~160 ms que el Zumo ya compensa. Después de esa medición, el FIR usa cuatro sumas parciales (en la PC bajó de 0.078 a 0.026 µs) y las funciones por muestra van en RAM; falta volver a medir en la Pico.
 
 ## En la Pico 2 W
 

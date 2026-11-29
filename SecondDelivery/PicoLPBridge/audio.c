@@ -86,7 +86,7 @@ static void adc_dma_init(void) {
     adc_run(true);
 }
 
-static void audio_task_fn(void *arg) {
+static void __not_in_flash_func(audio_task_fn)(void *arg) {
     (void)arg;
     static canal_t canal[FILTRO_COUNT];
     for (int f = 0; f < FILTRO_COUNT; f++) canal_init(&canal[f], (filtro_t)f);

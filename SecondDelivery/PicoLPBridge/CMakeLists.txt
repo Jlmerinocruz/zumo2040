@@ -55,7 +55,9 @@ target_link_libraries(PicoLPBridge
 target_include_directories(PicoLPBridge PRIVATE ${CMAKE_CURRENT_LIST_DIR} ${CMAKE_CURRENT_LIST_DIR}/../common
         ${CMAKE_CURRENT_LIST_DIR}/../dsp)
 target_compile_options(PicoLPBridge PRIVATE -Wall -Wextra)
-# El DSP corre 16 000 veces por segundo: optimizado aunque el IDE compile en Debug
-# (en Debug el FIR tardaba 10.6 µs por muestra en la prueba del 28/11).
+# El DSP corre 16 000 veces por segundo: optimizado aunque el IDE compile en Debug, y
+# sus funciones por muestra en RAM (TONOS_RAMFUNC, ver ../dsp/tonos.h).
 set_source_files_properties(audio.c ../dsp/tonos.c PROPERTIES COMPILE_OPTIONS "-O2")
+target_compile_definitions(PicoLPBridge PRIVATE
+        "TONOS_RAMFUNC=__attribute__((section(\".time_critical.tonos\")))")
 pico_add_extra_outputs(PicoLPBridge)
