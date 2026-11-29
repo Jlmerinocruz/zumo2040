@@ -150,6 +150,17 @@ La GUI (`../gui/elegir_waypoint.py`) tiene los botones CAMPO 1 / CAMPO 2 que toc
 
 ![FFT medida en la Pico](figuras/fft_pico_campo2.png)
 
+**Aciertos con ruido en el laboratorio (28/11):** 5 intentos por tono y nivel, con los botones de la GUI por la bocina de la laptop y el canal FIR mandando el comando.
+
+| Nivel de ruido | CAMPO 1 (1250 Hz → P2) | CAMPO 2 (1750 Hz → P10) | Total |
+|---|---|---|---|
+| Sin ruido | 5/5 | 5/5 | 10/10 |
+| 0 dB | 5/5 | 5/5 | 10/10 |
+| −5 dB | 5/5 | 5/5 | 10/10 |
+| −10 dB | 0/5 | 0/5 | 0/10 |
+
+Cubre el rango que pide el PDF (+10 a −5 dB) sin fallas ni comandos falsos. En la simulación el FIR aguanta hasta −12.5 dB; en el laboratorio el corte llega antes porque la mezcla se normaliza al pico (a −10 dB el tono sale más bajo de la bocina), la bocina y el micrófono no son planos y el cuarto agrega su propio ruido. A −10 dB el detector no confirma el tono, pero tampoco manda un destino equivocado.
+
 ### Prueba en el laboratorio
 1. Cargar `PicoLPBridge` (una sola placa por USB). Dejar 1 s en silencio al arrancar (calibración); si hubo ruido, presionar `k`.
 2. Abrir el monitor serial. Con la tecla `f` y un tono sonando deben verse picos en 1250 o 1750 Hz en `cruda_db`, y el ruido entre ellos debe quedar bajo en `fir_db` e `iir_db`. Revisar que `vpp` no llegue a ~4000 (saturación del ADC) y que `dc` ande cerca de 2048.
