@@ -4,11 +4,15 @@
 # ///
 """Figuras del módulo DSP a partir de los CSV del banco (make graficas).
 
+Con un log serial de la Pico como argumento (uv run graficas.py log.txt), grafica en su
+lugar el volcado de la tecla f (líneas F,k,hz,cruda_db,fir_db,iir_db) -> figuras/fft_pico.png.
+
 Solo grafica: los coeficientes, las respuestas, los espectros y las tasas de acierto
 los calcula banco.c con el mismo tonos.c de la Pico 2 W. numpy.roots se usa solo para
 dibujar los ceros del FIR (diagnóstico), no para diseñar nada.
 """
 import csv
+import sys
 from pathlib import Path
 
 import matplotlib
@@ -119,8 +123,28 @@ def coeficientes():
     fig.savefig(FIG / "fir_h.png", dpi=150)
 
 
+def fft_pico(log):
+    filas = [l.strip().split(",") for l in Path(log).read_text(errors="replace").splitlines()
+             if l.startswith("F,") and l.count(",") == 5]
+    d = np.array([[float(v) for v in f[2:]] for f in filas])
+    fig, ax = plt.subplots(figsize=(8, 4.5))
+    ax.plot(d[:, 0], d[:, 1], color=COLOR["sin_filtro"], label="Micrófono (crudo)")
+    ax.plot(d[:, 0], d[:, 2], color=COLOR["fir"], label="Salida FIR")
+    ax.plot(d[:, 0], d[:, 3], color=COLOR["iir"], label="Salida IIR")
+    marcar_tonos(ax)
+    ax.set(xlim=(0, 8000), xlabel="Frecuencia (Hz)", ylabel="dB (escala completa del ADC)",
+           title="FFT medida en la Pico 2 W (tecla f, 512 muestras, Hann)")
+    ax.grid(alpha=0.3)
+    ax.legend(loc="upper right", fontsize=8)
+    fig.tight_layout()
+    fig.savefig(FIG / "fft_pico.png", dpi=150)
+
+
 if __name__ == "__main__":
     FIG.mkdir(exist_ok=True)
-    for f in (respuesta, polos_ceros, espectro, estres, coeficientes):
-        f()
+    if len(sys.argv) > 1:
+        fft_pico(sys.argv[1])
+    else:
+        for f in (respuesta, polos_ceros, espectro, estres, coeficientes):
+            f()
     print(f"figuras en {FIG}")
