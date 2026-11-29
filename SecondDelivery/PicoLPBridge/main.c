@@ -410,7 +410,10 @@ static void monitor_task_fn(void *arg) {
     (void)arg;
     // Si algo se cuelga más de 3 s, la Pico se reinicia sola en vez de quedarse muerta.
     // Se activa cuando el chip WiFi ya arrancó (cyw43_arch_init tarda en cargar su firmware).
-    while (net_alive == 0) vTaskDelay(pdMS_TO_TICKS(10));
+    while (net_alive == 0) {   // mientras arranca el WiFi, igual se vacía la cola del micrófono
+        print_audio();
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
     watchdog_enable(3000, true);
     TickType_t wake = xTaskGetTickCount();
     uint32_t last_status = 0, last_stats = 0;
