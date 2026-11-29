@@ -72,18 +72,21 @@ static void build_arc(segment_t *s, float ta, float tb) {
 }
 
 void follower_init(follower_t *f, const follower_params_t *p,
-                   const waypoint_t *wp, int n_wp, int start_idx) {
+                   const waypoint_t *wp, int n_wp, int start_idx, int step) {
     f->p = *p;
     f->n_seg = 0;
+    // En sentido contrario el rumbo de cada waypoint se voltea 180°; con eso cada recta
+    // y cada arco salen iguales (mismo centro y radio) pero recorridos al revés.
+    float flip = (step < 0) ? (float)M_PI : 0.0f;
     for (int k = 0; k < n_wp && k < FOLLOWER_MAX_SEGMENTS; k++) {
-        int i = (start_idx + k) % n_wp;
-        int j = (i + 1) % n_wp;
+        int i = ((start_idx + k * step) % n_wp + n_wp) % n_wp;
+        int j = ((i + step) % n_wp + n_wp) % n_wp;
         segment_t *s = &f->seg[f->n_seg++];
         s->from = (uint8_t)i;
         s->to = (uint8_t)j;
         s->ax = wp[i].x; s->ay = wp[i].y;
         s->bx = wp[j].x; s->by = wp[j].y;
-        float ta = DEG2RAD(wp[i].theta_deg), tb = DEG2RAD(wp[j].theta_deg);
+        float ta = DEG2RAD(wp[i].theta_deg) + flip, tb = DEG2RAD(wp[j].theta_deg) + flip;
         float dx = s->bx - s->ax, dy = s->by - s->ay;
         float len = sqrtf(dx * dx + dy * dy);
         if (fabsf(follower_wrap_pi(tb - ta)) < DEG2RAD(30)) {

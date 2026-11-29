@@ -35,32 +35,41 @@ Si el Zumo imprime `MCP2515 no responde`, revisar el switch en ON (sin él la PC
 
 ## Función innovadora: ir a un waypoint desde la GUI
 
-En la PC se elige en un mapa a cuál de los 14 waypoints debe ir el Zumo. El Zumo va **siguiendo la pista** en el sentido de la vuelta (nunca cruza carriles) desde el tramo donde esté hasta el punto elegido, con el mismo `follower.c` de la vuelta. Si el destino ya quedó atrás, da la vuelta completa para llegar a él.
+En la PC se elige en un mapa a cuál de los 14 waypoints debe ir el Zumo, y con un **tono del micrófono** se elige el sentido. El Zumo siempre va **siguiendo la pista** (nunca cruza carriles), con el mismo `follower.c` de la vuelta, pero ahora en cualquiera de los dos sentidos:
+
+1. Clic en un punto: el Zumo se detiene (si iba a otro lado), calcula cuánto mide la ruta en cada sentido, manda `WP_STATUS` 6 y **espera quieto** el tono. La GUI dibuja las dos rutas con su largo.
+2. Tono 1 (1250 Hz, botón **ADELANTE**) = sentido de la vuelta, hacia los picos de la "M" como siempre. Tono 2 (1750 Hz, botón **ATRÁS**) = sentido contrario.
+3. Si ya mira hacia ese sentido, arranca. Si no, **gira 180° sobre su eje** con la cámara (`WP_STATUS` 7) y luego sigue la pista al revés. Por ejemplo, de P14 a P12: adelante son 5.76 m (12 tramos); atrás, 0.74 m (P14 → P13 → P12) más el giro.
 
 ```
 GUI (PC) --UDP 5002 "GOTO n"/"STOP"--> Pico 2 W --CAN 0x110 WP_GOTO--> Zumo
-GUI (PC) <--UDP "ESTADO e n"--------- Pico 2 W <--CAN 0x111 WP_STATUS-- Zumo
+micrófono --> Pico 2 W (tarea audio) ----------- --CAN 0x112 WP_TONE--> Zumo
+GUI (PC) <--UDP "ESTADO e n s f r"--- Pico 2 W <--CAN 0x111 WP_STATUS-- Zumo
+GUI (PC) <--UDP "TONO t"------------- Pico 2 W
 ```
 
-| ID | Nombre | Emisor → Receptor | DLC | Byte 0 | Byte 1 |
-|---|---|---|---|---|---|
-| 0x110 | WP_GOTO | Pico 2 W → Zumo | 1 | destino 1–14, 0 = alto | — |
-| 0x111 | WP_STATUS | Zumo → Pico 2 W | 2 | estado: 0 en espera, 1 en camino, 2 llegó, 3 rechazado (sin pose o a más de 10 cm de la pista), 4 detenido (alto, botón B o sin pose), 5 obstáculo al frente (sigue al quitarlo) | destino 1–14 |
+| ID | Nombre | Emisor → Receptor | DLC | Contenido |
+|---|---|---|---|---|
+| 0x110 | WP_GOTO | Pico 2 W → Zumo | 1 | byte 0: destino 1–14, 0 = alto |
+| 0x111 | WP_STATUS | Zumo → Pico 2 W | 7 | byte 0: estado (0 en espera, 1 en camino, 2 llegó, 3 rechazado: sin pose o a más de 10 cm de la pista, 4 detenido: alto, botón B o sin pose, 5 obstáculo al frente, 6 esperando el tono, 7 girando 180°) · byte 1: destino 1–14 · byte 2: sentido (0 adelante, 1 atrás; en el estado 6, hacia dónde mira) · bytes 3–4: largo de la ruta adelante [cm] · bytes 5–6: largo atrás [cm] (uint16, big-endian) |
+| 0x112 | WP_TONE | Pico 2 W → Zumo | 1 | byte 0: tono confirmado, 1 = 1250 Hz (adelante), 2 = 1750 Hz (atrás) |
 
-- `ZumoWaypointFollower/goto_wp.c`: ubica al Zumo en su tramo y arma la ruta hasta el destino (C portable).
-- Multinúcleo (FreeRTOS): en el Zumo la tarea `can` (núcleo 1) recibe el WP_GOTO y lo pasa a la tarea `control` (núcleo 0) por una cola; el WP_STATUS va de `control` a `can` por otra cola y lo envía `can` (dueña del MCP2515). En la Pico, el callback UDP (tarea `tcpip_thread`, núcleo 0) encola el comando; la tarea `can` (núcleo 1) lo manda por CAN, lee el WP_STATUS y devuelve el texto por una cola para que la tarea `net` (núcleo 0) lo mande por UDP.
+- `ZumoWaypointFollower/goto_wp.c` (C portable): `goto_plan` ubica al Zumo en su tramo, ve hacia dónde mira y mide las dos rutas; `goto_build` arma los tramos en el sentido elegido (`follower_init(..., step = ±1)`: en reversa el rumbo de cada waypoint se voltea 180° y salen las mismas rectas y arcos recorridos al revés); `pivot_update` controla el giro sobre su eje (velocidad fija de 0.25 m/s por oruga, compensando el retardo de la cámara con la velocidad de giro medida; termina a menos de 10°).
+- Un tono sin destino pendiente se ignora (el serial dice `tono ignorado`). Mientras espera el tono, **Alto**, otro clic o el botón B lo cancelan.
+- Multinúcleo (FreeRTOS): en el Zumo la tarea `can` (núcleo 1) recibe el WP_GOTO y el WP_TONE y los pasa a la tarea `control` (núcleo 0) por dos colas; el WP_STATUS va de `control` a `can` por otra cola y lo envía `can` (dueña del MCP2515). El reporte de tiempos de cada recorrido agrega `ruta_plan` y `giro`. En la Pico, el callback UDP (tarea `tcpip_thread`, núcleo 0) encola el comando; la tarea `can` (núcleo 1) lo manda por CAN, lee el WP_STATUS y devuelve el texto por una cola para que la tarea `net` (núcleo 0) lo mande por UDP.
 - `ZumoWaypointFollower/main.c`, `on_arrival()`: **lo que hace al llegar está pendiente de definir**; por ahora imprime `# LLEGO a Pn` y parpadea el LED amarillo.
 - Un `GOTO` nuevo o `STOP` interrumpe cualquier recorrido, también la vuelta del botón A. Con un `GOTO` nuevo vuelve a planear desde donde quedó.
 
 ### Uso
 1. PC conectada al WiFi del laboratorio (Python 3 con tkinter; no requiere instalar nada más).
 2. Ver la IP de la Pico 2 W en su monitor serial (`Conectado, IP: …`).
-3. `python gui/elegir_waypoint.py --pico <IP de la Pico>` (sin `--pico` manda broadcast). Clic en un punto = ir; **Alto** = detener. La GUI también se suscribe a la cámara y dibuja al Zumo en vivo con el rastro del recorrido; el destino parpadea mientras va, y un panel muestra la velocidad medida con la cámara, el tiempo del recorrido y los cm que faltan siguiendo la pista. Si el Zumo frena por un obstáculo, aparece un aviso rojo. Los botones **CAMPO 1** / **CAMPO 2** tocan por la bocina el tono de ese campo (con o sin ruido) para la prueba del micrófono (`dsp/README.md`).
-4. Prueba unitaria en la PC: `cd sim && make test` (6 casos con PASS/FAIL, incluye 42 trayectos simulados en lazo cerrado que deben detenerse a menos de 40 mm del destino).
+3. `python gui/elegir_waypoint.py --pico <IP de la Pico>` (sin `--pico` manda broadcast). Clic en un punto y luego **ADELANTE** o **ATRÁS** (tocan el tono por la bocina de la laptop, con o sin ruido) = ir; **Alto** = detener. La GUI también se suscribe a la cámara y dibuja al Zumo en vivo con el rastro del recorrido; el destino parpadea mientras va, y un panel muestra la velocidad medida con la cámara, el tiempo del recorrido y los cm que faltan siguiendo la pista. Mientras espera el tono, el mapa dibuja la ruta adelante (naranja) y atrás (morado) con su largo; en camino, solo la elegida. Si el Zumo frena por un obstáculo, aparece un aviso rojo.
+4. Prueba unitaria en la PC: `cd sim && make test` (10 casos con PASS/FAIL: planes y rutas en los dos sentidos desde los 14 tramos, 24 giros de 180° con giro real de 0.3 a 1.0 veces lo mandado, 84 trayectos en lazo cerrado que deben detenerse a menos de 40 mm del destino y el caso completo de P14 a P12 hacia atrás).
+5. Vuelta completa al revés en el simulador "como en pista": `REVERSA=1 LAT=0.16 ./sim_follower 0.15 0.10 9.5 0.12`. Con 3 semillas de ruido: máx 26–36 mm y RMS 5.7–8.4 mm, contra 11–19 mm y 4.1–5.2 mm en el sentido normal (los peores puntos son los arcos P2 → P1 y P10 → P9). Dentro de lo medido en pista en el sentido normal (vuelta 10: máx 32 mm, RMS 10.6 mm), pero hay que confirmarlo en el laboratorio.
 
 ## Micrófono: tonos de comando (`dsp/`)
 
-La Pico 2 W escucha el micrófono de la PCB (GP26). Un tono de 1250 Hz manda al Zumo a **P2** (campo 1) y uno de 1750 Hz a **P10** (campo 2), con el mismo `WP_GOTO` de la GUI, así que el firmware del Zumo no cambia. Los tres canales (sin filtro, FIR multibanda y banco IIR) corren a la vez en la tarea `audio` del núcleo 1 para compararlos; el FIR es el que manda por omisión (teclas `0`/`1`/`2` del monitor serial). Memoria de cálculo, pruebas (`cd dsp && make test`), curva de estrés y guía de laboratorio en `dsp/README.md`.
+La Pico 2 W escucha el micrófono de la PCB (GP26). Un tono confirmado va al Zumo como `WP_TONE` (0x112) y elige el sentido del recorrido a un waypoint: 1250 Hz = adelante, 1750 Hz = atrás (ver la sección anterior). Los tres canales (sin filtro, FIR multibanda y banco IIR) corren a la vez en la tarea `audio` del núcleo 1 para compararlos; el FIR es el que manda por omisión (teclas `0`/`1`/`2` del monitor serial). Memoria de cálculo, pruebas (`cd dsp && make test`), curva de estrés y guía de laboratorio en `dsp/README.md`.
 
 ## Obstáculos al frente (`obstacle.c`)
 
@@ -89,8 +98,8 @@ Las dos placas corren **FreeRTOS SMP** (un solo kernel para los dos núcleos; su
 
 | Placa | Núcleo 0 | Núcleo 1 | Sincronización |
 |---|---|---|---|
-| Zumo 2040 (`ZumoWaypointFollower/`) | `control` (prio 5): lazo de control (`follower.c`), motores, botones, calibración, pausa/paro por pérdida de pose | `obstacle` (prio 4, cada 10 ms): sensor del frente cada 50 ms, intermitentes y buzzer · `can` (prio 3): MCP2515, despierta con la interrupción de INT/GP28 (que anota la hora de llegada de cada pose) · `log` (prio 1): toda la salida serial | Colas `can`→`control` (poses, WP_GOTO), `control`→`can` (WP_STATUS) y `control`→`log` (muestras `L,...` y texto); **mutex** de SPI0 entre `can` y `obstacle` (LEDs RGB); notificaciones de tarea desde la interrupción |
-| Pico 2 W (`PicoLPBridge/`) | Tareas del SDK: chip WiFi (`async_context`) y lwIP (`tcpip_thread`, donde se parsea el JSON) · `net` (prio 3): conexión, suscripción y respuestas a la GUI · `monitor` (prio 1, cada 10 ms): LED, watchdog, teclas, ventanas del micrófono y volcados de FFT, resumen cada 2 s y tiempos cada 10 s | `audio` (prio 5): FIR, IIR y Goertzel sobre cada bloque de 16 ms del ADC; despierta con la interrupción del DMA · `can` (prio 4): envío por CAN con su espera de ACK e impresión de cada pose; despierta con una notificación (pose o WP_GOTO) o con INT/GP20 (WP_STATUS) | Colas DMA→`audio` (bloques), `audio`→`monitor` (ventanas), `tcpip_thread`/`audio`→`can` (poses, WP_GOTO de la GUI o de un tono) y `can`/`audio`→`net` (texto para la GUI); semáforo `audio`→`monitor` para los volcados; lwIP fuera de su tarea solo entre `cyw43_arch_lwip_begin()`/`end()` |
+| Zumo 2040 (`ZumoWaypointFollower/`) | `control` (prio 5): lazo de control (`follower.c`), motores, botones, calibración, pausa/paro por pérdida de pose | `obstacle` (prio 4, cada 10 ms): sensor del frente cada 50 ms, intermitentes y buzzer · `can` (prio 3): MCP2515, despierta con la interrupción de INT/GP28 (que anota la hora de llegada de cada pose) · `log` (prio 1): toda la salida serial | Colas `can`→`control` (poses, WP_GOTO, WP_TONE), `control`→`can` (WP_STATUS) y `control`→`log` (muestras `L,...` y texto); **mutex** de SPI0 entre `can` y `obstacle` (LEDs RGB); notificaciones de tarea desde la interrupción |
+| Pico 2 W (`PicoLPBridge/`) | Tareas del SDK: chip WiFi (`async_context`) y lwIP (`tcpip_thread`, donde se parsea el JSON) · `net` (prio 3): conexión, suscripción y respuestas a la GUI · `monitor` (prio 1, cada 10 ms): LED, watchdog, teclas, ventanas del micrófono y volcados de FFT, resumen cada 2 s y tiempos cada 10 s | `audio` (prio 5): FIR, IIR y Goertzel sobre cada bloque de 16 ms del ADC; despierta con la interrupción del DMA · `can` (prio 4): envío por CAN con su espera de ACK e impresión de cada pose; despierta con una notificación (pose, WP_GOTO o tono) o con INT/GP20 (WP_STATUS) | Colas DMA→`audio` (bloques), `audio`→`monitor` (ventanas), `tcpip_thread`→`can` (poses, WP_GOTO de la GUI), `audio`→`can` (tonos para WP_TONE) y `can`/`audio`→`net` (texto para la GUI); semáforo `audio`→`monitor` para los volcados; lwIP fuera de su tarea solo entre `cyw43_arch_lwip_begin()`/`end()` |
 
 ### Tiempos de ejecución y eficiencia (`common/rtos_stats.c`)
 
