@@ -12,7 +12,8 @@ Reto: el Zumo 2040 da una vuelta completa a la pista en serpentina siguiendo 14 
 | `gui/` | Función innovadora: GUI para mandar al Zumo a cualquiera de los 14 waypoints | PC (Python) |
 | `dsp/` | Micrófono (Sistema 2 / módulo DSP): FIR multibanda, banco IIR, Goertzel y validación de tonos; banco de pruebas con AWGN + NoiseX-92. Ver `dsp/README.md` | Pico 2 W y PC |
 | `analysis/` | Mapa de waypoints, gráfica de ruta deseada vs medida y análisis por tramo de los logs | PC (Python) |
-| `alpha/` | Parte E: método y código para α, con su prueba | PC (portable al Zumo) |
+| `ZumoGrayLevel/` | Radio y α con los sensores de reflectancia (pruebas de integración 1 y 2): calibración y medición desde el monitor serial | Zumo 2040 |
+| `alpha/` | Método para r y α (`alpha.c`, el mismo que usa `ZumoGrayLevel/`) y su prueba unitaria (`make test`) | PC y Zumo 2040 |
 | `docs/diagramas.md` | Diagramas de contexto, despliegue y actividades; requisitos; justificación de waypoints | — |
 
 ## Prueba desde cero (con la PCB)
@@ -78,6 +79,27 @@ Durante un recorrido (vuelta con A o GOTO de la GUI), si el sensor de proximidad
 - **Cómo mide:** los LEDs IR del frente se prenden con 6 brillos (pulsos de 56 kHz) y se cuenta con cuántos el TSSP770 del frente ve el reflejo: nivel 0 = nada, 6 = muy cerca. Frena con 2 lecturas seguidas (cada 50 ms) en `OBST_STOP_LEVEL` o más.
 - **Tarea `obstacle` (núcleo 1):** mide el sensor y maneja intermitentes y buzzer. Los LEDs RGB comparten SPI0 y GP3 con el MCP2515, así que se turna el SPI con la tarea `can` mediante un mutex y, tras cada escritura a los LEDs, repone la configuración del SPI del CAN. La tarea `control` solo lee la bandera de obstáculo y decide frenar.
 - **Calibrar (`OBST_STOP_LEVEL` en `obstacle.h`, ahora 6: con 5 frenaba demasiado lejos en la prueba del 26/11):** con el Zumo en reposo el serial imprime `frente: nivel N de 6` cada vez que cambia. Poner un objeto a 12 cm y usar ese N.
+
+## Radio y α con reflectancia (`ZumoGrayLevel/`)
+
+Pruebas de integración 1 (radio) y 2 (α) de la entrega final. En el degradado del tapete el gris solo depende de la distancia r a la esquina blanca. El Zumo lee los 5 sensores, convierte cada tiempo a un radio con la tabla de calibración t_i(r) de ese sensor y ajusta la recta r_i vs s_i: la ordenada es r0 (radio de **S3**, el sensor del centro) y la pendiente es sin α. El método y su prueba están en `alpha/` (`make test`: 6 casos con PASS/FAIL); el firmware compila **el mismo** `alpha.c`.
+
+- **α** = ángulo entre la fila de sensores y la tangente al arco. 0° = el Zumo apunta hacia la esquina negra (o hacia la blanca: la fila no tiene frente, así que α ≡ α + 180°). **Positivo = girado a la izquierda** (antihorario visto desde arriba): el lado de S5 queda más lejos de la esquina blanca. Rango ±90°.
+- **Lectura más fina que Stage1:** el tiempo de descarga se mide con el SysTick a la frecuencia del CPU (no con el timer de 1 µs) y cada medición es el promedio recortado de 32 lecturas (~0.1 s). Hacía falta: entre r = 0.07 y 1.00 m, S3 solo cambia de 39 a 49 µs (~1 µs cada 9 cm), así que con 1 µs de resolución el radio salía a ±9 cm y α a decenas de grados (en Stage1, cuatro puntos con α = 0 en r = 1 m daban 32°, 90°, −48° y 24°).
+- **Dónde funciona bien:** en la simulación (`alpha/make test`), con ruido de 1.5 µs y la tabla de 3 radios de Stage1, α sale con sesgo ≤ 2° y desviación ≤ 10° a partir de r ≈ 1.3 m; antes de 1.0 m la desviación pasa de 30°, porque ahí el gris casi no cambia. Con la tabla real de más radios y la lectura fina debería mejorar; eso es lo que mide la prueba.
+- No usa CAN, motores ni cámara. Es un firmware aparte: después hay que volver a cargar `ZumoWaypointFollower/`.
+
+### Guía de laboratorio
+
+Mismas condiciones en la calibración y en la prueba: pilas puestas, switch en ON, misma luz. Marcar en el chasis dónde queda **S3** (centro de la fila de sensores, al frente por abajo): todos los radios se miden con cinta desde la esquina blanca hasta ese punto. Guardar todo el serial en `logs/gris_<fecha>.txt` (las líneas `C,` y `M,` son el CSV para el reporte).
+
+1. Cargar `ZumoGrayLevel/` y abrir el monitor serial. Los comandos se escriben y se mandan con **Send**.
+2. **Calibración (α = 0):** `n` y luego, sobre la diagonal (de la esquina blanca a la negra), con el Zumo apuntando hacia la esquina negra, `c 0.30`, `c 0.50`, … `c 1.90` (cada 0.2 m; hasta 12 radios). Si sale `AVISO: Si no crece`, repetir ese radio. Al final `t` imprime la tabla en C: pegarla en `CAL_DEFAULT` de `main.c` (y subirla al repo) para no repetir la calibración.
+3. **Prueba 1, radio:** fuera de la diagonal (el gris es radial: la dirección no importa) y en radios que no se calibraron, por ejemplo 0.6, 1.0, 1.4, 1.6 y 1.8 m, con α = 0: `m 1.40 0` (3 veces por punto, levantando y recolocando el Zumo). `s` imprime el error promedio, RMS y máximo del radio.
+4. **Prueba 2, α:** en r = 1.4 y 1.7 m, con α = −60, −30, 0, 30 y 60° (transportador sobre la línea radial que pasa por S3): `x` (borra el resumen de la prueba 1) y luego `m 1.70 30`, etc. Al final, `s`.
+5. Botón **A** = medir sin referencia (útil sin teclado; el LED amarillo prende mientras lee).
+
+Criterio propuesto (ajustar con los datos reales antes de reportarlo): radio con |error| ≤ 50 mm y α con |error| ≤ 10° para r ≥ 1.3 m.
 
 ## Cómo funciona el seguidor (`follower.c`)
 
@@ -198,4 +220,4 @@ Lo que no modela el simulador: que la cámara deje de ver el marcador por imagen
 - [ ] Guardar en `logs/` los seriales de las vueltas 7 y 8 y sacar el RMS con `analysis/analizar_vueltas.py`.
 - [x] GUI de waypoints en pista (26/11): GOTO, llegada, Alto y el dibujo del Zumo funcionan. Al llegar se queda el parpadeo del LED amarillo (decisión del equipo, 26/11).
 - [x] Obstáculos en pista (26/11): frena bien con `OBST_STOP_LEVEL` 6 (el máximo). Si frena demasiado lejos, bajar la potencia de los LEDs IR.
-- [ ] Parte E: medir t_i(r) con α = 0 en 5–7 radios (por ejemplo 0.25, 0.5, 0.75, 1.0, 1.25, 1.5 y 1.75 m) y cargarlos en la tabla de `alpha_test.c`. Opcional: validar con α = 45° y 90° en r = 1.5 m.
+- [ ] Radio y α (`ZumoGrayLevel/`): calibrar t_i(r) en el degradado, pegar la tabla en `CAL_DEFAULT` y correr las pruebas de integración 1 y 2 (ver "Radio y α con reflectancia").
