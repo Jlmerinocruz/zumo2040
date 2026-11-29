@@ -97,7 +97,7 @@ Requisitos completos: `docs/Final_Evidence_TE2004B_AD26.pdf`. El reporte final d
 | 3 | Estimación de radio en el Zumo | Solo en PC (`alpha_radius`) con 3 radios; Stage1 imprime tiempos crudos | Integración 1 |
 | 4 | Estimación de α en el Zumo | Solo en PC (`alpha/`); faltan radios de calibración reales | Integración 2 |
 | 5 | Multinúcleo / hilos con sincronización | **FreeRTOS SMP** (pedido por el profesor, como la actividad 4) en Zumo y Pico 2 W: tareas fijas a cada núcleo, colas, mutex de SPI0 y notificaciones desde la interrupción; tiempos por tarea en `common/rtos_stats.c` (ver "Reparto entre núcleos" en `SecondDelivery/README.md`). Falta cargarlo y probarlo en el laboratorio | Integración 3 |
-| 6 | Micrófono: muestreo, filtrado de ruido, reconocer tonos y mandar la acción por CAN al Zumo | Nada (micrófono en GP26/ADC0 de la Pico 2 W) | Sistema 2 |
+| 6 | Micrófono: muestreo, filtrado de ruido, reconocer tonos y mandar la acción por CAN al Zumo | `SecondDelivery/dsp/` + `PicoLPBridge/audio.c` (sobre el avance de Agustín): FIR multibanda, banco IIR, Goertzel, validación; 1250 Hz → P2 y 1750 Hz → P10 por WP_GOTO (0x110). Banco en PC listo (`make test`, `make graficas`). Probado en el lab (28/11): P2 y P10 OK, 10/10 aciertos hasta −5 dB y 0/10 a −10 dB, FIR 8.77 µs/muestra (audio 16.3 % del núcleo 1) | Sistema 2 |
 | 7 | Función innovadora: GUI para ir a un waypoint | `SecondDelivery/gui/` + `goto_wp.c` + IDs 0x110/0x111; falta probar en pista, definir la acción al llegar y la aprobación del profesor | Sistema 3 |
 | 8 | Pruebas unitarias con criterio pass/fail | `alpha_test.c` y `sim/` existen pero no son pruebas unitarias formales | Unitarias (≥2) |
 | 9 | Firmware integrado del Zumo (modos: vuelta LP, radio/α, comandos por tono) | Cada función es un proyecto aparte | Sistema 1–3 |
@@ -118,7 +118,7 @@ Ya cumplido: CAN (0x100), wireless (PicoLPBridge) y vuelta con LP y waypoints (S
    Los errores grandes se concentran en el arco P3–P4, la esquina de P10 y el inicio/fin (P13–P14). Toda mejora se compara contra esta tabla, primero en `sim/` y luego en pista.
 3. **Función innovadora (por ahora):** una GUI en la PC para elegir a cuál de los 14 waypoints debe ir el Zumo. Lo que hace al llegar está por definirse. El Zumo solo escucha CAN, así que el destino tiene que llegarle por la Pico 2 W (por ejemplo, UDP desde la GUI → Pico → un ID CAN nuevo que se documenta en la base de datos CAN).
 
-**Micrófono (#6): pospuesto** hasta que el profesor defina esa parte. No implementar todavía.
+**Micrófono (#6):** requisitos del módulo DSP en `RetoTE2004B_ModuloDSP.pdf` (no está en el repo): FIR multibanda y banco IIR diseñados a mano (prohibido `fir1`, `butter`, `scipy.signal`), AWGN + 2 ruidos de NoiseX-92, Goertzel, curva de estrés de SNR y benchmark. Ver `SecondDelivery/dsp/README.md`.
 
 Contexto que puede venir al caso:
 - También se asignó el reto del **módulo de Procesamiento Digital de Señales (RetoTE2004B Módulo DSP)**, que es el de los tonos del micrófono.

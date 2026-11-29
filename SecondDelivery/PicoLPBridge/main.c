@@ -10,20 +10,29 @@
 //   UDP 5002 "GOTO n" (n = 1..14) o "STOP" -> CAN WP_GOTO  ID 0x110 DLC 1 (byte 0 = n, 0 = alto)
 //     y contesta "OK GOTO n" / "OK STOP" si el Zumo dio ACK, o "ERR CAN" si no.
 //   CAN WP_STATUS ID 0x111 DLC 2 (estado, waypoint) -> UDP "ESTADO e n" a la GUI
-//     (la dirección que mandó el último comando).
+//     (la dirección que mandó el último comando; "HOLA" solo registra la dirección).
+//
+// Y escucha el micrófono (MAX4466 en GP26, audio.c y ../dsp/): un tono de comando
+// confirmado manda al Zumo al campo de cultivo de ese tono con el mismo WP_GOTO
+// (1250 Hz -> P2, campo 1; 1750 Hz -> P10, campo 2) y avisa a la GUI con "TONO n".
 //
 // Reparto entre núcleos, con FreeRTOS SMP (cada tarea fija a un núcleo):
 //   núcleo 0: WiFi y lwIP. Tareas del SDK: la del chip WiFi (async_context, "cyw43") y
 //             la de lwIP ("tcpip_thread", donde corren los callbacks UDP y el parseo del
 //             JSON). Tareas propias: net (conexión, suscripción y respuestas a la GUI)
 //             y monitor (LED, watchdog, resumen cada 2 s y tiempos cada 10 s).
-//   núcleo 1: tarea can, única dueña del MCP2515 (envío con su espera de ACK de hasta
-//             10 ms e impresión de cada pose). Así el ACK y el printf no detienen la
-//             recepción WiFi. Duerme hasta que le llega trabajo (notificación de tarea).
+//             monitor también imprime las ventanas del micrófono y atiende las teclas
+//             del monitor serial (audio.h).
+//   núcleo 1: tarea audio (la de más prioridad del núcleo): filtros y Goertzel sobre cada
+//             bloque de 16 ms que deja el DMA del ADC. Tarea can, única dueña del MCP2515
+//             (envío con su espera de ACK de hasta 10 ms e impresión de cada pose). Así el
+//             ACK y el printf no detienen la recepción WiFi. Las dos duermen hasta que les
+//             llega trabajo (cola desde la interrupción del DMA / notificación de tarea).
 // Sincronización: colas de FreeRTOS. Del núcleo 0 al 1 van las poses y los WP_GOTO de la
 // GUI (y una notificación para despertar a can); del 1 al 0, las respuestas para la GUI
-// (texto) que manda net por UDP. lwIP se usa fuera de tcpip_thread solo entre
-// cyw43_arch_lwip_begin()/end(). Los contadores los escribe una sola tarea y las demás
+// (texto) que manda net por UDP y las ventanas del micrófono que imprime monitor. Un tono
+// confirmado pasa de audio a can por la misma cola de los WP_GOTO de la GUI. lwIP se usa
+// fuera de tcpip_thread solo entre cyw43_arch_lwip_begin()/end(). Los contadores los escribe una sola tarea y las demás
 // solo los leen. El watchdog (3 s) solo se alimenta si can y net siguen vivas.
 //
 // LED de la Pico 2 W (montada en el Zumo normalmente no hay monitor serial):
@@ -46,6 +55,7 @@
 #include "lwip/udp.h"
 #include "lwip/pbuf.h"
 #include "lwip/etharp.h"
+#include "audio.h"
 #include "mcp2515.h"
 #include "rtos_stats.h"
 #include "wifi_config.h"   // WIFI_SSID y WIFI_PASSWORD (copiar de wifi_config.example.h)
@@ -69,10 +79,15 @@
 #define ALIVE_MS      100     // can y net despiertan al menos así de seguido (watchdog)
 #define STATUS_MS     2000
 #define STATS_MS      10000   // tiempos de FreeRTOS (rtos_stats.h)
+#define AUDIO_CADA    8       // imprime 1 de cada 8 ventanas del micrófono (256 ms)
+
+// Waypoint destino de cada campo de cultivo (tono 0 = 1250 Hz, tono 1 = 1750 Hz).
+static const uint8_t WP_CAMPO[TONOS_COUNT] = { 2, 10 };
 
 // Tareas. La prioridad solo compite entre tareas del mismo núcleo.
 #define CORE0         (1u << 0)
 #define CORE1         (1u << 1)
+#define PRIO_AUDIO    5       // núcleo 1: el DSP no debe esperar al ACK del CAN
 #define PRIO_CAN      4
 #define PRIO_NET      3       // la del chip WiFi y la de lwIP son 4 (ver lwipopts.h)
 #define PRIO_MONITOR  1
@@ -176,6 +191,11 @@ static void on_cmd_packet(void *arg, struct udp_pcb *pcb, struct pbuf *p,
     pbuf_free(p);
 
     int n;
+    if (strcmp(text, "HOLA") == 0) {   // la GUI solo quiere recibir los avisos de tono
+        ip_addr_copy(gui_addr, *addr);
+        gui_port = port;
+        return;
+    }
     if (strcmp(text, "STOP") == 0) n = 0;
     else if (sscanf(text, "GOTO %d", &n) != 1 || n < 1 || n > WAYPOINT_COUNT) {
         printf("GUI: comando desconocido \"%s\"\n", text);
@@ -236,7 +256,16 @@ static void push_reply(const char *text) {
     xQueueSend(reply_q, &r, 0);
 }
 
-// WP_GOTO de la GUI hacia el Zumo; contesta si dio ACK.
+// Tono confirmado (tarea audio, núcleo 1): el campo de ese tono como destino del Zumo.
+static void on_tono(int tono) {
+    uint8_t wp = WP_CAMPO[tono];
+    char text[24];
+    snprintf(text, sizeof text, "TONO %d %u", tono + 1, wp);
+    push_reply(text);
+    if (xQueueSend(goto_q, &wp, 0) == pdTRUE) xTaskNotifyGive(can_task);
+}
+
+// WP_GOTO de la GUI (o de un tono) hacia el Zumo; contesta si dio ACK.
 static void send_goto(uint8_t wp) {
     can_frame_t frame = { .id = WP_GOTO_ID, .dlc = WP_GOTO_DLC, .data = { wp } };
     char text[24];
@@ -341,21 +370,63 @@ static void print_status(void) {
 
 static void print_line(const char *line) { fputs(line, stdout); }
 
-// Tarea monitor: watchdog y LED cada 10 ms, resumen cada 2 s y tiempos cada 10 s.
+static void print_audio_status(void) {
+    static uint32_t p_bloques;
+    uint32_t bloques, atrasos, perdidas;
+    audio_contadores(&bloques, &atrasos, &perdidas);
+    printf("# 2 s: audio bloques=%lu (deben ser 125) atrasos_dma=%lu ventanas_perdidas=%lu\n",
+           (unsigned long)(bloques - p_bloques), (unsigned long)atrasos, (unsigned long)perdidas);
+    p_bloques = bloques;
+}
+
+// A,t_ms,vpp,dc,activo, y por canal (sin filtro, FIR, IIR): veredicto,snr_db.
+static void print_ventana(const audio_ventana_t *w) {
+    printf("A,%lu,%u,%u,%s", (unsigned long)w->t_ms, w->vpp, w->dc, FILTRO_NOMBRE[w->activo]);
+    for (int f = 0; f < FILTRO_COUNT; f++) {
+        const ventana_t *v = &w->v[f];
+        if (v->veredicto == VENTANA_TONO) printf(",tono%d", v->tono + 1);
+        else printf(",%s", VEREDICTO_NOMBRE[v->veredicto]);
+        printf(",%.1f", v->snr_db);
+    }
+    printf("\n");
+}
+
+// Ventanas del micrófono: 1 de cada AUDIO_CADA, y siempre la que confirma un comando.
+static void print_audio(void) {
+    static uint32_t n;
+    audio_ventana_t w;
+    while (audio_ventana(&w)) {
+        int cmd = w.v[w.activo].comando;
+        if (n++ % AUDIO_CADA == 0 || cmd >= 0) print_ventana(&w);
+        if (cmd >= 0)
+            printf("# TONO %d (%.0f Hz, canal %s) -> campo %d -> WP_GOTO P%u\n", cmd + 1,
+                   TONOS_HZ[cmd], FILTRO_NOMBRE[w.activo], cmd + 1, WP_CAMPO[cmd]);
+    }
+}
+
+// Tarea monitor: watchdog, LED, micrófono y teclas cada 10 ms, resumen cada 2 s y
+// tiempos cada 10 s.
 static void monitor_task_fn(void *arg) {
     (void)arg;
     // Si algo se cuelga más de 3 s, la Pico se reinicia sola en vez de quedarse muerta.
     // Se activa cuando el chip WiFi ya arrancó (cyw43_arch_init tarda en cargar su firmware).
-    while (net_alive == 0) vTaskDelay(pdMS_TO_TICKS(10));
+    while (net_alive == 0) {   // mientras arranca el WiFi, igual se vacía la cola del micrófono
+        print_audio();
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
     watchdog_enable(3000, true);
     TickType_t wake = xTaskGetTickCount();
     uint32_t last_status = 0, last_stats = 0;
     while (true) {
         feed_watchdog();
+        int c = getchar_timeout_us(0);
+        if (c != PICO_ERROR_TIMEOUT && !audio_tecla(c)) printf("# teclas: 0/1/2 canal, k calibrar, f FFT, c captura\n");
+        audio_volcar(feed_watchdog);
+        print_audio();
         if (net_ready) {
             update_led();
             uint32_t now = to_ms_since_boot(get_absolute_time());
-            if (now - last_status >= STATUS_MS) { last_status = now; print_status(); }
+            if (now - last_status >= STATUS_MS) { last_status = now; print_status(); print_audio_status(); }
             if (now - last_stats >= STATS_MS) { last_stats = now; rtos_stats_report(print_line); }
         }
         xTaskDelayUntil(&wake, pdMS_TO_TICKS(10));
@@ -466,7 +537,8 @@ int main(void) {
     reply_q = xQueueCreate(GUI_QUEUE_LEN, sizeof(gui_reply_t));
     exec_register(&et_json);
     exec_register(&et_pose);
-    // CAN en su propio núcleo: así se puede revisar el bus aunque el WiFi tarde.
+    // CAN y audio en el núcleo 1: así se puede revisar el bus aunque el WiFi tarde.
+    audio_start(CORE1, PRIO_AUDIO, on_tono);
     xTaskCreateAffinitySet(can_task_fn, "can", STACK_TASK, NULL, PRIO_CAN, CORE1, &can_task);
     xTaskCreateAffinitySet(net_task_fn, "net", STACK_TASK, NULL, PRIO_NET, CORE0, NULL);
     xTaskCreateAffinitySet(monitor_task_fn, "monitor", STACK_TASK, NULL, PRIO_MONITOR, CORE0, NULL);

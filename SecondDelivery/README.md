@@ -10,6 +10,7 @@ Reto: el Zumo 2040 da una vuelta completa a la pista en serpentina siguiendo 14 
 | `common/` | Driver del MCP2515 que comparten la Pico 2 W y el Zumo (solo cambian los pines) | Pico 2 W y Zumo 2040 |
 | `sim/` | Simulador del seguidor y prueba unitaria de `goto_wp.c`; compilan **el mismo** código del Zumo | PC |
 | `gui/` | Función innovadora: GUI para mandar al Zumo a cualquiera de los 14 waypoints | PC (Python) |
+| `dsp/` | Micrófono (Sistema 2 / módulo DSP): FIR multibanda, banco IIR, Goertzel y validación de tonos; banco de pruebas con AWGN + NoiseX-92. Ver `dsp/README.md` | Pico 2 W y PC |
 | `analysis/` | Mapa de waypoints, gráfica de ruta deseada vs medida y análisis por tramo de los logs | PC (Python) |
 | `alpha/` | Parte E: método y código para α, con su prueba | PC (portable al Zumo) |
 | `docs/diagramas.md` | Diagramas de contexto, despliegue y actividades; requisitos; justificación de waypoints | — |
@@ -54,8 +55,12 @@ GUI (PC) <--UDP "ESTADO e n"--------- Pico 2 W <--CAN 0x111 WP_STATUS-- Zumo
 ### Uso
 1. PC conectada al WiFi del laboratorio (Python 3 con tkinter; no requiere instalar nada más).
 2. Ver la IP de la Pico 2 W en su monitor serial (`Conectado, IP: …`).
-3. `python gui/elegir_waypoint.py --pico <IP de la Pico>` (sin `--pico` manda broadcast). Clic en un punto = ir; **Alto** = detener. La GUI también se suscribe a la cámara y dibuja al Zumo en vivo con el rastro del recorrido; el destino parpadea mientras va, y un panel muestra la velocidad medida con la cámara, el tiempo del recorrido y los cm que faltan siguiendo la pista. Si el Zumo frena por un obstáculo, aparece un aviso rojo.
+3. `python gui/elegir_waypoint.py --pico <IP de la Pico>` (sin `--pico` manda broadcast). Clic en un punto = ir; **Alto** = detener. La GUI también se suscribe a la cámara y dibuja al Zumo en vivo con el rastro del recorrido; el destino parpadea mientras va, y un panel muestra la velocidad medida con la cámara, el tiempo del recorrido y los cm que faltan siguiendo la pista. Si el Zumo frena por un obstáculo, aparece un aviso rojo. Los botones **CAMPO 1** / **CAMPO 2** tocan por la bocina el tono de ese campo (con o sin ruido) para la prueba del micrófono (`dsp/README.md`).
 4. Prueba unitaria en la PC: `cd sim && make test` (6 casos con PASS/FAIL, incluye 42 trayectos simulados en lazo cerrado que deben detenerse a menos de 40 mm del destino).
+
+## Micrófono: tonos de comando (`dsp/`)
+
+La Pico 2 W escucha el micrófono de la PCB (GP26). Un tono de 1250 Hz manda al Zumo a **P2** (campo 1) y uno de 1750 Hz a **P10** (campo 2), con el mismo `WP_GOTO` de la GUI, así que el firmware del Zumo no cambia. Los tres canales (sin filtro, FIR multibanda y banco IIR) corren a la vez en la tarea `audio` del núcleo 1 para compararlos; el FIR es el que manda por omisión (teclas `0`/`1`/`2` del monitor serial). Memoria de cálculo, pruebas (`cd dsp && make test`), curva de estrés y guía de laboratorio en `dsp/README.md`.
 
 ## Obstáculos al frente (`obstacle.c`)
 
@@ -85,7 +90,7 @@ Las dos placas corren **FreeRTOS SMP** (un solo kernel para los dos núcleos; su
 | Placa | Núcleo 0 | Núcleo 1 | Sincronización |
 |---|---|---|---|
 | Zumo 2040 (`ZumoWaypointFollower/`) | `control` (prio 5): lazo de control (`follower.c`), motores, botones, calibración, pausa/paro por pérdida de pose | `obstacle` (prio 4, cada 10 ms): sensor del frente cada 50 ms, intermitentes y buzzer · `can` (prio 3): MCP2515, despierta con la interrupción de INT/GP28 (que anota la hora de llegada de cada pose) · `log` (prio 1): toda la salida serial | Colas `can`→`control` (poses, WP_GOTO), `control`→`can` (WP_STATUS) y `control`→`log` (muestras `L,...` y texto); **mutex** de SPI0 entre `can` y `obstacle` (LEDs RGB); notificaciones de tarea desde la interrupción |
-| Pico 2 W (`PicoLPBridge/`) | Tareas del SDK: chip WiFi (`async_context`) y lwIP (`tcpip_thread`, donde se parsea el JSON) · `net` (prio 3): conexión, suscripción y respuestas a la GUI · `monitor` (prio 1, cada 10 ms): LED, watchdog, resumen cada 2 s y tiempos cada 10 s | `can` (prio 4): envío por CAN con su espera de ACK e impresión de cada pose; despierta con una notificación (pose o WP_GOTO) o con INT/GP20 (WP_STATUS) | Colas `tcpip_thread`→`can` (poses, WP_GOTO) y `can`→`net` (texto para la GUI); lwIP fuera de su tarea solo entre `cyw43_arch_lwip_begin()`/`end()` |
+| Pico 2 W (`PicoLPBridge/`) | Tareas del SDK: chip WiFi (`async_context`) y lwIP (`tcpip_thread`, donde se parsea el JSON) · `net` (prio 3): conexión, suscripción y respuestas a la GUI · `monitor` (prio 1, cada 10 ms): LED, watchdog, teclas, ventanas del micrófono y volcados de FFT, resumen cada 2 s y tiempos cada 10 s | `audio` (prio 5): FIR, IIR y Goertzel sobre cada bloque de 16 ms del ADC; despierta con la interrupción del DMA · `can` (prio 4): envío por CAN con su espera de ACK e impresión de cada pose; despierta con una notificación (pose o WP_GOTO) o con INT/GP20 (WP_STATUS) | Colas DMA→`audio` (bloques), `audio`→`monitor` (ventanas), `tcpip_thread`/`audio`→`can` (poses, WP_GOTO de la GUI o de un tono) y `can`/`audio`→`net` (texto para la GUI); semáforo `audio`→`monitor` para los volcados; lwIP fuera de su tarea solo entre `cyw43_arch_lwip_begin()`/`end()` |
 
 ### Tiempos de ejecución y eficiencia (`common/rtos_stats.c`)
 
@@ -97,7 +102,7 @@ C,nucleo_N,uso_%,…                                    suma de las tareas fijas
 E,trabajo,n,prom_us,max_us,periodo_prom_us,periodo_max_us
 ```
 
-Trabajos medidos (`E,...`): Zumo `control_pose` (seguidor con cada pose nueva), `control_tick` (seguidor entre poses), `can` (cada vez que despierta la tarea), `obstaculo` (lectura del sensor, ~7 ms) y `log` (un `printf`); Pico 2 W `udp_json` (copiar y parsear un paquete de la cámara) y `can_pose` (mandar una pose por CAN con su ACK e imprimirla). Con eso se puede comparar contra la versión anterior (`multicore_launch_core1`): ya no hay ciclos de espera activa, así que el uso de cada núcleo es solo el trabajo real.
+Trabajos medidos (`E,...`): Pico 2 W `dsp_sin_filtro`, `dsp_fir` y `dsp_iir` (un bloque de 256 muestras de cada canal; entre 256 = µs por muestra). Zumo `control_pose` (seguidor con cada pose nueva), `control_tick` (seguidor entre poses), `can` (cada vez que despierta la tarea), `obstaculo` (lectura del sensor, ~7 ms) y `log` (un `printf`); Pico 2 W `udp_json` (copiar y parsear un paquete de la cámara) y `can_pose` (mandar una pose por CAN con su ACK e imprimirla). Con eso se puede comparar contra la versión anterior (`multicore_launch_core1`): ya no hay ciclos de espera activa, así que el uso de cada núcleo es solo el trabajo real.
 
 Detalles:
 - **Zumo:** un `printf` por USB o una espera del SPI no pueden retrasar el comando a los motores: están en otro núcleo. `obstacle` tiene la prioridad más alta del núcleo 1 para que ninguna otra tarea alargue los pulsos IR de su medición. El programa corre desde RAM (`copy_to_ram`): leer el botón B desconecta un instante la flash (comparte pin con su CS) y el otro núcleo no puede estar ejecutando desde ella en ese momento.
