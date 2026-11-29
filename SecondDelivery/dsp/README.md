@@ -135,6 +135,10 @@ Cada vez que se confirma un tono, la Pico vuelca sola la FFT de la ventana sigui
 
 La GUI (`../gui/elegir_waypoint.py`) tiene los botones CAMPO 1 / CAMPO 2 que tocan el tono por la bocina, recibe `TONO t n` y marca el destino. Para eso manda `HOLA` cada 2 s, así la Pico sabe a dónde mandarlo aunque no se haya elegido ningún punto.
 
+**FFT real (28/11, CAMPO 2 sin ruido por la bocina de la laptop, `datos/fft_pico_campo2.txt`):** el tono de 1750 Hz llega a −35.7 dB y el piso del micrófono queda en −75 a −90 dB. A la salida del FIR, el ruido fuera de las bandas baja a −140 dB, y a la del IIR a −165/−180 dB; en el punto medio entre tonos (1500 Hz) quedan en −122 y −124 dB, contra −89 dB del micrófono. El tono pasa igual por los dos (0 dB de pérdida). Se grafica con `uv run graficas.py datos/fft_pico_campo2.txt`.
+
+![FFT medida en la Pico](figuras/fft_pico_campo2.png)
+
 ### Prueba en el laboratorio
 1. Cargar `PicoLPBridge` (una sola placa por USB). Dejar 1 s en silencio al arrancar (calibración); si hubo ruido, presionar `k`.
 2. Abrir el monitor serial. Con la tecla `f` y un tono sonando deben verse picos en 1250 o 1750 Hz en `cruda_db`, y el ruido entre ellos debe quedar bajo en `fir_db` e `iir_db`. Revisar que `vpp` no llegue a ~4000 (saturación del ADC) y que `dc` ande cerca de 2048.

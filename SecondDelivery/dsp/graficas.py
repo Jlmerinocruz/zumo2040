@@ -5,7 +5,7 @@
 """Figuras del módulo DSP a partir de los CSV del banco (make graficas).
 
 Con un log serial de la Pico como argumento (uv run graficas.py log.txt), grafica en su
-lugar el volcado de la tecla f (líneas F,k,hz,cruda_db,fir_db,iir_db) -> figuras/fft_pico.png.
+lugar el volcado de la tecla f (líneas F,k,hz,cruda_db,fir_db,iir_db) -> figuras/<nombre del log>.png.
 
 Solo grafica: los coeficientes, las respuestas, los espectros y las tasas de acierto
 los calcula banco.c con el mismo tonos.c de la Pico 2 W. numpy.roots se usa solo para
@@ -133,11 +133,11 @@ def fft_pico(log):
     ax.plot(d[:, 0], d[:, 3], color=COLOR["iir"], label="Salida IIR")
     marcar_tonos(ax)
     ax.set(xlim=(0, 8000), xlabel="Frecuencia (Hz)", ylabel="dB (escala completa del ADC)",
-           title="FFT medida en la Pico 2 W (tecla f, 512 muestras, Hann)")
+           title="FFT medida en la Pico 2 W (512 muestras, Hann)")
     ax.grid(alpha=0.3)
     ax.legend(loc="upper right", fontsize=8)
     fig.tight_layout()
-    fig.savefig(FIG / "fft_pico.png", dpi=150)
+    fig.savefig(FIG / f"{Path(log).stem}.png", dpi=150)
 
 
 if __name__ == "__main__":
