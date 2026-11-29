@@ -35,6 +35,7 @@ bool audio_ventana(audio_ventana_t *w);
 // Teclas del monitor serial (desde la tarea monitor):
 //   0 / 1 / 2 = canal que manda el comando (sin filtro / FIR / IIR)
 //   k = volver a calibrar el silencio · f = FFT de una ventana · c = capturar 1 s crudo
+// (cada comando confirmado también vuelca solo la FFT de la ventana siguiente)
 // Regresa true si la tecla era de audio.
 bool audio_tecla(int c);
 

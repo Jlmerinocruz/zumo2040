@@ -32,9 +32,10 @@ static volatile uint32_t n_bloques, n_atrasos, n_perdidas;
 static volatile filtro_t activo = FILTRO_FIR;
 static volatile bool recalibrar;
 
-// Volcado (teclas f y c). monitor pide solo con pedido == NADA; audio llena y avisa
-// con el semáforo listo; monitor imprime y regresa pedido a NADA. Mientras lleno es
-// true, audio no toca los búferes.
+// Volcado (teclas f y c, y una FFT automática con cada comando). Se pide solo con
+// pedido == NADA (monitor con una tecla, audio con un comando); audio llena y avisa con
+// el semáforo listo; monitor imprime y regresa pedido a NADA. Mientras lleno es true,
+// audio no toca los búferes.
 typedef enum { PEDIDO_NADA, PEDIDO_FFT, PEDIDO_CAPTURA } pedido_t;
 static volatile pedido_t pedido;
 static volatile bool lleno;
@@ -144,7 +145,12 @@ static void audio_task_fn(void *arg) {
         w.vpp = hi - lo;
         w.dc = (uint16_t)offset;
         w.activo = activo;
-        if (w.v[w.activo].comando >= 0) comando_cb(w.v[w.activo].comando);
+        if (w.v[w.activo].comando >= 0) {
+            comando_cb(w.v[w.activo].comando);
+            // FFT automática de la ventana siguiente: el tono sigue sonando y así no hay
+            // que atinarle con la tecla f.
+            if (pedido == PEDIDO_NADA) pedido = PEDIDO_FFT;
+        }
         if (xQueueSend(ventana_q, &w, 0) != pdTRUE) n_perdidas++;
     }
 }

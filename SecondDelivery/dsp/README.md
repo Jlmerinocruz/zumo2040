@@ -131,7 +131,7 @@ A,t_ms,vpp,dc,canal_activo,ver_sin,snr_sin,ver_fir,snr_fir,ver_iir,snr_iir   (1 
 E,dsp_fir,n,prom_us,max_us,...      prom_us / 256 = µs por muestra; cada 10 s con los demás tiempos
 ```
 
-Teclas del monitor serial: `0`/`1`/`2` cambian el canal que manda el comando (sin filtro, FIR o IIR), `k` vuelve a calibrar el silencio, `f` vuelca la FFT de una ventana (líneas `F,k,hz,cruda_db,fir_db,iir_db`, se grafican igual que los `.m` de Agustín) y `c` captura 1 s de muestras crudas (líneas `M,valor`). Esa captura se puede contaminar en la PC con `LIMPIA=captura.txt ./banco espectro 0` (se guardan solo los números de las líneas `M,`).
+Cada vez que se confirma un tono, la Pico vuelca sola la FFT de la ventana siguiente (el tono sigue sonando), así no hay que atinarle con la tecla. Teclas del monitor serial: `0`/`1`/`2` cambian el canal que manda el comando (sin filtro, FIR o IIR), `k` vuelve a calibrar el silencio, `f` vuelca la FFT de una ventana (líneas `F,k,hz,cruda_db,fir_db,iir_db`, se grafican igual que los `.m` de Agustín) y `c` captura 1 s de muestras crudas (líneas `M,valor`). Esa captura se puede contaminar en la PC con `LIMPIA=captura.txt ./banco espectro 0` (se guardan solo los números de las líneas `M,`).
 
 La GUI (`../gui/elegir_waypoint.py`) tiene los botones CAMPO 1 / CAMPO 2 que tocan el tono por la bocina, recibe `TONO t n` y marca el destino. Para eso manda `HOLA` cada 2 s, así la Pico sabe a dónde mandarlo aunque no se haya elegido ningún punto.
 
