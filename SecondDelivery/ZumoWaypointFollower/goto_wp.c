@@ -98,9 +98,7 @@ bool pivot_update(pivot_t *pv, float theta, float dt, float latency,
     if (rem < -0.5f * (float)M_PI) rem += 2.0f * (float)M_PI;
     rem -= pv->rate * pv->sense * latency;
     if (rem < PIVOT_TOL_RAD) return false;   // llegó (o se pasó poco: lo corrige el seguidor)
-    float v = PIVOT_K * rem;
-    v = v < PIVOT_V_MIN ? PIVOT_V_MIN : (v > PIVOT_V_MAX ? PIVOT_V_MAX : v);
-    *v_left = -pv->sense * v;
-    *v_right = pv->sense * v;
+    *v_left = -pv->sense * PIVOT_V;
+    *v_right = pv->sense * PIVOT_V;
     return true;
 }

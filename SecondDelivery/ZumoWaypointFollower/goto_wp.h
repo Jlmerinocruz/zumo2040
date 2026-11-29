@@ -52,9 +52,10 @@ void goto_build(follower_t *f, const follower_params_t *p, const goto_plan_t *pl
 
 // ---- Giro sobre su eje (antes de tomar la ruta en el otro sentido) ----
 #define PIVOT_TOL_RAD  0.17f   // ~10°: el seguidor corrige lo que falte
-#define PIVOT_V_MIN    0.12f   // m/s por oruga: con 0.07 (1340 cuentas) no vencía la fricción al pivotear (lab 28/11)
-#define PIVOT_V_MAX    0.18f
-#define PIVOT_K        0.05f   // m/s por rad de error
+// Velocidad fija de cada oruga (~2600 cuentas). Con 0.07 y 0.12 m/s el Zumo no vencía la
+// fricción al pivotear, ni la calibración con 1500 cuentas (lab 28/11). El retardo de la
+// cámara se compensa con la velocidad de giro medida para no pasarse.
+#define PIVOT_V        0.25f   // m/s
 
 typedef struct {
     float goal;       // rumbo final (rad)
