@@ -22,8 +22,8 @@ Además se suscribe a la cámara (como la Pico) para dibujar al Zumo en vivo con
 y muestra la velocidad medida, el tiempo del recorrido y la distancia que falta.
 
 Botones CAMPO 1 / CAMPO 2: reproducen por la bocina de la laptop el tono de ese campo
-(gui/audio/, hechos con ../dsp/banco.c), sin ruido o con AWGN + factory1 + volvo a 0 o
--10 dB. El micrófono de la Pico lo escucha y manda al Zumo al campo (aviso TONO).
+(gui/audio/, hechos con ../dsp/banco.c), sin ruido o con AWGN + factory1 + volvo a 0,
+-5 o -10 dB. El micrófono de la Pico lo escucha y manda al Zumo al campo (aviso TONO).
 Solo usa la biblioteca estándar de Python (tkinter incluido).
 """
 import argparse
@@ -43,7 +43,7 @@ from pathlib import Path
 
 WAYPOINTS_C = Path(__file__).resolve().parent.parent / "ZumoWaypointFollower" / "waypoints.c"
 AUDIO_DIR = Path(__file__).resolve().parent / "audio"
-NOISE_LEVELS = (("Sin ruido", "sin_ruido"), ("Ruido 0 dB", "0dB"), ("Ruido -10 dB", "-10dB"))
+NOISE_LEVELS = (("Sin ruido", "sin_ruido"), ("0 dB", "0dB"), ("-5 dB", "-5dB"), ("-10 dB", "-10dB"))
 PICO_PORT = 5002
 CAMERA_PORT = 5000
 SUBSCRIBE_PORT = 5001
