@@ -90,7 +90,7 @@ Por tono:
 - Goertzel con coef = 2cos(2πk/N): s[n] = y[n] + coef·s[n−1] − s[n−2] y |X(k)|² = s₁² + s₂² − coef·s₁·s₂ al final de cada ventana. La potencia del tono es S_k = 2|X(k)|²/N², la de una senoidal de amplitud A en un bin exacto, A²/2. La prueba lo compara contra la DFT directa.
 - **SNR estimada:** S del tono más fuerte dividida entre lo demás que sale del filtro, (Σy²/N − S). Sin filtro, ese "demás" es todo el ruido de 0 a 8 kHz. Con filtro, solo el ruido de las bandas de los tonos.
 - Una ventana cuenta como tono si: (1) S supera el umbral, que es 8 veces la potencia medida en 0.8 s de silencio al arrancar o con la tecla `k`; (2) S ≥ 4 veces la del otro tono (si no, es **ambigua**); (3) SNR estimada ≥ 0 dB (si no, **SNR baja**).
-- **Duración mínima:** el mismo tono en 5 ventanas seguidas (160 ms) da el comando una sola vez. Para volver a darlo hacen falta 3 ventanas sin tono.
+- **Duración mínima:** el mismo tono en 5 ventanas seguidas (160 ms) da el comando una sola vez. Para volver a darlo hace falta ~1 s (31 ventanas) sin tono, así un tono largo con huecos no manda el mismo GOTO varias veces.
 
 ## Resultados del banco (PC, mismo `tonos.c`)
 
@@ -104,9 +104,9 @@ Ruido = AWGN + `factory1` + `volvo` de NoiseX-92, cada uno con un tercio de la p
 
 | SNR (dB) | +10 | +2.5 | 0 | −2.5 | −5 | −10 | −12.5 | −15 | −17.5 | −20 |
 |---|---|---|---|---|---|---|---|---|---|---|
-| Sin filtro | 100 % | 97.5 % | 57.5 % | 0 % | 0 % | 0 % | 0 % | 0 % | 0 % | 0 % |
-| FIR | 100 % | 100 % | 100 % | 100 % | 100 % | 100 % | 100 % | 92.5 % | 70 % | 2.5 % |
-| IIR | 100 % | 100 % | 100 % | 100 % | 100 % | 100 % | 100 % | 90 % | 70 % | 2.5 % |
+| Sin filtro | 100 % | 100 % | 67.5 % | 0 % | 0 % | 0 % | 0 % | 0 % | 0 % | 0 % |
+| FIR | 100 % | 100 % | 100 % | 100 % | 100 % | 100 % | 100 % | 95 % | 75 % | 2.5 % |
+| IIR | 100 % | 100 % | 100 % | 100 % | 100 % | 100 % | 100 % | 95 % | 72.5 % | 2.5 % |
 
 En ningún punto hubo comandos falsos. Sin filtro, la SNR estimada es la de toda la banda, y por eso se rechaza en cuanto la SNR baja de 0 dB (REQ-AUD-08). Los filtros dejan solo las bandas de los tonos, lo que da unos 18 dB de margen, y aguantan hasta −12.5 dB.
 

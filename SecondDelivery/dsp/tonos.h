@@ -41,7 +41,8 @@ extern const float TONOS_HZ[TONOS_COUNT];
 #define TONOS_DOMINIO      4.0f     // el tono debe tener 4 veces (6 dB) la potencia del otro
 #define TONOS_SNR_MIN_DB   0.0f     // SNR estimada mínima a la salida del filtro
 #define TONOS_CONFIRMAR    5        // ventanas seguidas (160 ms) para aceptar el comando
-#define TONOS_LIBERAR      3        // ventanas sin tono para aceptar otra vez el mismo
+#define TONOS_LIBERAR      31       // ~1 s sin tono para aceptar otra vez el mismo (un tono
+                                    // largo con huecos no repite el GOTO)
 #define TONOS_CAL_VENTANAS 25       // 0.8 s de silencio al arrancar para el umbral
 #define TONOS_FACTOR_CAL   8.0f     // umbral = 8 veces (9 dB) la potencia en silencio
 #define TONOS_UMBRAL_MIN   2e-6f    // potencia mínima: un tono de amplitud 0.002 (~4 cuentas)
