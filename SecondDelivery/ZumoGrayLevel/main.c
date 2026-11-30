@@ -213,7 +213,8 @@ int main(void) {
     refl_init();
     motors_init();   // después de refl_init: GP14/GP15 pasan de salida en bajo a PWM
     cal = CAL_DEFAULT;
-    while (!stdio_usb_connected()) sleep_ms(50);
+    // Espera al monitor serial a lo más 3 s: sin cable USB (solo pilas) también arranca.
+    for (int i = 0; i < 60 && !stdio_usb_connected(); i++) sleep_ms(50);
     sleep_ms(500);
     printf("\n--- Zumo: radio y alfa con reflectancia (%d lecturas por medicion) ---\n", N_READS);
     cal_check();
