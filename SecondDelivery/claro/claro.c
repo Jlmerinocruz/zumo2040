@@ -18,6 +18,13 @@
 #define CAM_FWD_V     0.12f   // m/s reales con FWD_COUNTS (log del 30/11)
 #define CAM_MOVES     40      // movimientos máximos con la cámara
 #define RETURN_TOL    0.03f   // m: al regresar al punto más oscuro/claro, "ya llegó"
+// Hacia lo claro con cámara (descenso por el gradiente que miden los sensores):
+#define SUM_CLARO     335.0f  // µs: suma de los 5 sensores en la zona clara (≈0.8 m; tabla del
+                              // 30/11: 319 µs en 0.74 m, 380 µs en 0.97 m). Abajo ya no cambia.
+#define PROBE_MS      800     // tramo de prueba para medir el gradiente (≈10 cm)
+#define AIM_TOL_RAD   0.17f   // rad (10°): al girar a un rumbo con la cámara
+#define DESCENT_ITERS 8       // veces que vuelve a medir el gradiente
+#define CORNER_TOL    0.05f   // m: al final, qué tan cerca de la esquina blanca
 
 // Suma de los 5 sensores (µs; menor = más claro). Negativa si algún sensor no bajó.
 static float level(const claro_hw_t *hw) {
@@ -67,6 +74,70 @@ static bool cam_drive(const claro_hw_t *hw, float tx, float ty, bool away, float
     return true;
 }
 
+// Gira sobre su eje hasta el rumbo goal (rad) con la cámara. false = paro o sin pose.
+static bool cam_turn_to(const claro_hw_t *hw, float goal) {
+    for (int k = 0; k < CAM_MOVES; k++) {
+        float x, y, th;
+        if (!hw->pose(&x, &y, &th)) return false;
+        float err = remainderf(goal - th, 6.2831853f);
+        if (fabsf(err) < AIM_TOL_RAD) return true;
+        bool ok = err > 0 ? move(hw, -PIVOT_COUNTS, PIVOT_COUNTS, CAM_TURN_MS)
+                          : move(hw, PIVOT_COUNTS, -PIVOT_COUNTS, CAM_TURN_MS);
+        if (!ok) return false;
+    }
+    return true;
+}
+
+// Cuánto cambia la suma al avanzar PROBE_MS en el rumbo h (y regresa). NAN = paro o sin piso.
+static float probe(const claro_hw_t *hw, float h, float here) {
+    if (!cam_turn_to(hw, h) || !move(hw, FWD_COUNTS, FWD_COUNTS, PROBE_MS)) return NAN;
+    float there = level(hw);
+    if (there < 0.0f || !move(hw, -FWD_COUNTS, -FWD_COUNTS, PROBE_MS)) return NAN;
+    return there - here;
+}
+
+// Hacia lo claro con la cámara. Los sensores deciden la dirección y cuándo llegó; la
+// cámara solo da el rumbo para girar exacto. En cada iteración:
+//   1. Prueba dos rumbos a 90° (avanza ~10 cm, mide y regresa): el cambio de la suma en
+//      cada uno es la componente del gradiente del gris en ese rumbo.
+//   2. Gira hacia donde el gris baja más rápido (−gradiente) y avanza mientras aclare.
+//   3. Cuando la suma baja de SUM_CLARO, los sensores ya están en la zona clara (ahí el
+//      gris es plano y ya no distinguen más): la cámara lo lleva a la esquina blanca.
+static claro_result_t descend(const claro_hw_t *hw, const claro_corner_t *corner) {
+    for (int it = 1; it <= DESCENT_ITERS; it++) {
+        float x, y, th;
+        float here = level(hw);
+        if (here < 0.0f) return CLARO_SIN_PISO;
+        if (here < SUM_CLARO) break;
+        if (!hw->pose(&x, &y, &th)) return CLARO_SIN_CAMARA;
+        float ga = probe(hw, th, here);
+        float gb = probe(hw, th + 1.5707963f, here);
+        if (isnan(ga) || isnan(gb)) return hw->stop_requested() ? CLARO_PARO : CLARO_SIN_PISO;
+        float down = atan2f(-(ga * sinf(th) + gb * cosf(th)), -(ga * cosf(th) - gb * sinf(th)));
+        printf("G,%d,%.1f,%.1f,%.1f,%.0f\n", it, here, ga, gb, down * 57.2958f);
+        if (!cam_turn_to(hw, down)) return CLARO_PARO;
+        for (int k = 0; k < MAX_STEPS; k++) {
+            if (!move(hw, FWD_COUNTS, FWD_COUNTS, STEP_MS)) return CLARO_PARO;
+            float there = level(hw);
+            if (there < 0.0f) return CLARO_SIN_PISO;
+            bool better = there < here - IMPROVE_MIN;
+            printf("P,%d,%c,%.1f,%.1f,%.1f\n", k + 1, better ? 'A' : 'R', here, there, here - there);
+            if (there < SUM_CLARO) break;
+            if (!better) {
+                if (!move(hw, -FWD_COUNTS, -FWD_COUNTS, STEP_MS)) return CLARO_PARO;
+                break;
+            }
+            here = there;
+        }
+    }
+    float v = level(hw);
+    if (v < 0.0f) return CLARO_SIN_PISO;
+    if (v >= SUM_CLARO) return CLARO_MAX_PASOS;
+    printf("# zona clara (suma %.1f us < %.0f): la camara lo lleva a la esquina blanca\n", v, SUM_CLARO);
+    if (!cam_drive(hw, corner->x, corner->y, false, CORNER_TOL, 'V')) return CLARO_PARO;
+    return CLARO_ZONA_CLARA;
+}
+
 typedef struct {
     float level, x, y;
     bool has_pose;
@@ -111,6 +182,7 @@ static claro_result_t run(const claro_hw_t *hw, bool dark, const claro_corner_t 
     // Apoyo de la cámara: sale de la zona plana alrededor de la esquina blanca.
     if (dark && corner && hw->pose && !cam_drive(hw, corner->x, corner->y, true, ESCAPE_R, 'E'))
         return CLARO_PARO;
+    if (!dark && corner && hw->pose) return descend(hw, corner);
     best_t best = {.level = dark ? -INFINITY : INFINITY};
     claro_result_t r = search(hw, dark, &best);
     // Al buscar se pasa de largo y, al regresar y girar, se va corriendo: con la cámara
@@ -125,8 +197,9 @@ static claro_result_t run(const claro_hw_t *hw, bool dark, const claro_corner_t 
 }
 
 claro_result_t claro_run(const claro_hw_t *hw, bool dark, const claro_corner_t *corner) {
-    printf("# hacia lo mas %s. E (alejarse de la esquina) / V (volver a lo mejor),mov,x,y,"
+    printf("# hacia lo mas %s. E (alejarse de la esquina) / V (ir a un punto),mov,x,y,"
            "theta_deg,dist_m,error_rumbo_deg (camara)\n"
+           "# G,iter,suma_us,cambio_rumbo_a_us,cambio_a_90_us,rumbo_cuesta_abajo_deg (gradiente)\n"
            "# P,paso,accion (A = avanzo y mejoro, R = regresa y gira),aqui_us,alla_us,diferencia_us"
            " (suma de los 5 sensores; menor = mas claro)\n", dark ? "oscuro" : "claro");
     claro_result_t r = run(hw, dark, corner);
@@ -138,6 +211,8 @@ claro_result_t claro_run(const claro_hw_t *hw, bool dark, const claro_corner_t *
 const char *claro_result_name(claro_result_t r) {
     switch (r) {
     case CLARO_SIN_MEJORA: return "LLEGO (ninguna direccion mejora)";
+    case CLARO_ZONA_CLARA: return "LLEGO (los sensores detectaron la zona clara; la camara lo llevo a la esquina)";
+    case CLARO_SIN_CAMARA: return "SIN POSE DE LA CAMARA";
     case CLARO_PARO:       return "PARO (boton B)";
     case CLARO_SIN_PISO:   return "SIN PISO (sensores sin descarga)";
     case CLARO_MAX_PASOS:  return "SE ACABARON LOS PASOS";

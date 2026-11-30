@@ -3,8 +3,8 @@
 //   make test
 //
 // Compila el MISMO claro.c que el Zumo (../ZumoGrayLevel). El degradado sale de la
-// calibración del laboratorio del 30/11 (logs/gris_30nov.txt, 0.5–1.3 m), plano abajo
-// de 0.5 m, con ruido por lectura y una ondulación de ±2 µs por sensor (brillos de las
+// calibración del laboratorio del 30/11 con la cámara (logs/gris_30nov.txt, 23:39,
+// 0.23–1.52 m, incluso los puntos claros que no van en orden), con ruido por lectura y una ondulación de ±2 µs por sensor (brillos de las
 // lámparas). Los casos "+ camara" tienen pose con ruido y la esquina blanca en (0,0).
 // El Zumo gira solo el 41 % de lo que se le manda (180° en 1.3 s, medido el
 // 30/11) y, mientras se mueve, las orugas mecen el chasis: la lectura oscila ±80 µs a
@@ -21,16 +21,18 @@
 #define WHEEL_BASE  0.085f
 #define R_PASS      0.80f       // m: debe terminar más cerca que esto de la esquina blanca
 #define T_MAX       150.0f      // s
-#define R_DARK      1.45f       // m: de aquí en adelante el degradado ya es negro parejo
+#define R_DARK      1.50f       // m: de aquí en adelante el degradado ya es negro parejo
+#define R_CORNER    0.10f       // m: hacia lo claro con cámara debe terminar así de cerca
 
 static const float S[CLARO_SENSORS] = {-0.045f, -0.010f, 0.0f, 0.010f, 0.045f};
-static const float CAL_R[] = {0.5f, 0.7f, 0.9f, 1.1f, 1.3f};
-static const float CAL_T[CLARO_SENSORS][5] = {
-    {87.75f, 92.97f, 110.24f, 145.49f, 240.53f},
-    {60.83f, 63.29f, 73.26f, 99.48f, 156.27f},
-    {43.96f, 45.77f, 52.69f, 70.26f, 118.83f},
-    {59.69f, 61.88f, 75.59f, 95.58f, 173.24f},
-    {77.65f, 80.75f, 100.88f, 128.80f, 203.10f},
+#define N_CAL       6
+static const float CAL_R[N_CAL] = {0.229f, 0.558f, 0.737f, 0.968f, 1.216f, 1.519f};
+static const float CAL_T[CLARO_SENSORS][N_CAL] = {
+    {84.15f, 76.76f, 85.41f, 105.68f, 139.27f, 398.97f},
+    {57.57f, 53.57f, 60.39f, 67.40f, 99.45f, 328.76f},
+    {40.65f, 36.78f, 43.41f, 46.94f, 72.66f, 240.33f},
+    {55.85f, 53.57f, 58.08f, 66.35f, 93.28f, 350.77f},
+    {76.95f, 79.43f, 72.09f, 93.35f, 124.11f, 381.32f},
 };
 
 static struct {
@@ -52,7 +54,7 @@ static float gray(int i, float x, float y) {
         t = CAL_T[i][0];
     } else {
         int k = 0;
-        while (k < 3 && r > CAL_R[k + 1]) k++;
+        while (k < N_CAL - 2 && r > CAL_R[k + 1]) k++;
         t = CAL_T[i][k] + (r - CAL_R[k]) * (CAL_T[i][k + 1] - CAL_T[i][k]) / (CAL_R[k + 1] - CAL_R[k]);
     }
     return t + 2.0f * sinf(x * 31.0f) * cosf(y * 23.0f);
@@ -122,7 +124,9 @@ static void run_case(const char *name, bool dark, bool cam, float r0, float bear
     const claro_corner_t corner = {0.0f, 0.0f};
     claro_result_t res = claro_run(&hw, dark, cam ? &corner : NULL);
     float r = sqrtf(z.x * z.x + z.y * z.y);
-    bool ok = res == CLARO_SIN_MEJORA && (dark ? r > R_DARK - 0.15f : r < R_PASS);
+    bool ok = dark ? res == CLARO_SIN_MEJORA && r > R_DARK - 0.15f
+              : cam  ? res == CLARO_ZONA_CLARA && r < R_CORNER
+                     : res == CLARO_SIN_MEJORA && r < R_PASS;
     printf("%s  %-40s r %.2f -> %.2f m en %5.1f s  %s\n", ok ? "PASS" : "FAIL", name, r0, r, z.t,
            claro_result_name(res));
     if (ok) n_pass++; else n_fail++;
@@ -151,6 +155,10 @@ int main(void) {
     run_case("oscuro + camara: desde lo mas claro, de frente", true, true, 0.30f, 50.0f, 230.0f, 0.41f, 1.0f);
     run_case("oscuro + camara: r 0.20, de lado", true, true, 0.20f, 40.0f, 130.0f, 0.41f, 1.0f);
     run_case("oscuro + camara: ya fuera de lo plano", true, true, 1.00f, 45.0f, 45.0f, 0.41f, 1.0f);
+    run_case("claro + camara: r 1.25, de espaldas", false, true, 1.25f, 45.0f, 45.0f, 0.41f, 1.0f);
+    run_case("claro + camara: r 1.40, de lado", false, true, 1.40f, 30.0f, 300.0f, 0.41f, 1.0f);
+    run_case("claro + camara: r 1.00, mirando a lo claro", false, true, 1.00f, 60.0f, 240.0f, 0.41f, 1.0f);
+    run_case("claro + camara: gira mas lento", false, true, 1.20f, 20.0f, 100.0f, 0.30f, 1.0f);
     printf("%d PASS, %d FAIL\n", n_pass, n_fail);
     return n_fail ? 1 : 0;
 }

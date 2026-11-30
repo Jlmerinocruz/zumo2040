@@ -10,9 +10,8 @@
 // la esquina negra (o hacia la blanca: la fila no tiene frente, α ≡ α + 180°).
 // Positivo = el lado derecho (S5) queda más lejos de la esquina blanca. Rango ±90°.
 //
-// Botón B = ir a la zona más oscura (o más clara, ver B_A_LO_OSCURO) del degradado solo
-// con los sensores (../claro/claro.h: avanza un tramo; si mejoró sigue, si no regresa,
-// gira y prueba otra dirección). Con el Zumo en marcha, B otra vez = paro.
+// Botón B = ir a la zona más clara (o más oscura, ver B_A_LO_OSCURO) del degradado con los
+// sensores (../claro/claro.h). Con el Zumo en marcha, B otra vez = paro.
 //
 // Cámara (opcional): recibe LP_POSE (0x100) de la Pico 2 W por CAN, como
 // ZumoWaypointFollower. Con las esquinas blanca (0,0) y oscura (1,1) guardadas da la
@@ -39,7 +38,9 @@
 // Salida en CSV para el reporte:
 //   C,r_m,t1,t2,t3,t4,t5                          (calibración, µs)
 //   M,t1..t5,r0_m,alfa_deg,en_tabla[,r_ref,a_ref,err_r_mm,err_a_deg]
-//   P,paso,accion,aqui_us,alla_us,mejora_us        ("ir a lo más claro")
+//   G,iter,suma_us,cambio_a_us,cambio_b_us,rumbo_deg  (gradiente medido por los sensores)
+//   P,paso,accion,aqui_us,alla_us,mejora_us        ("ir a lo más claro/oscuro")
+//   E,... / V,...                                   (movimientos con la cámara)
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -55,9 +56,9 @@ _Static_assert(REFL_COUNT == ALPHA_SENSORS, "5 sensores en los dos módulos");
 #define N_READS     32      // lecturas que se promedian en cada medición (~0.1 s)
 #define R_SAME_M    0.005f  // dos calibraciones a menos de esto son el mismo radio
 #define DEG         57.2957795f
-// Meta del botón B. Hacia lo oscuro funciona mejor: en la zona clara (< 0.9 m) el gris
-// casi no cambia y el Zumo se quedaba a medio camino (lab 30/11).
-#define B_A_LO_OSCURO true
+// Meta del botón B: false = hacia lo claro (lo que pidió el profesor). Con la cámara, los
+// sensores miden el gradiente y detectan la zona clara, y la cámara lo lleva a la esquina.
+#define B_A_LO_OSCURO false
 // Esquina blanca en coordenadas de la cámara (m), medida con "w" en el lab (30/11). Si se
 // mueve el tapete o la cámara, volver a mandar "w" con el Zumo en la esquina y pegar aquí
 // lo que imprime (NAN = sin apoyo de la cámara).

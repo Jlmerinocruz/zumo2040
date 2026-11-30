@@ -119,6 +119,15 @@ Historia (lab 30/11): la primera versión barría girando sobre su eje y buscaba
 
 En la simulación (`claro/make test`, con el meneo al moverse) llega de r = 1.25 m a 0.43–0.66 m en 29–54 s hacia lo claro, y de 0.9–1.1 m hasta la zona negra (1.45 m en el modelo) en ~30 s hacia lo oscuro, sin importar hacia dónde mire al inicio, aunque gire más lento o distinto a cada lado. Salida serial: `P,paso,accion,aqui_us,alla_us,mejora_us` por tramo (A = avanzó y se aclaró, R = regresa y gira).
 
+**Hacia lo claro con la cámara (botón B, versión final del 30/11).** Con la calibración hecha con la cámara se vio que abajo de ~0.75 m el gris ya no cambia para los sensores (y ni siquiera va en orden), así que ahí ningún método solo con sensores puede seguir. Reparto (fusión de sensores):
+
+1. **Los sensores deciden la dirección:** en cada punto prueba dos rumbos a 90° (avanza ~10 cm, mide y regresa). El cambio de la suma de los 5 sensores en cada rumbo es una componente del gradiente del gris; gira hacia donde baja más rápido (la cámara solo da el rumbo para girar exacto). Salida: `G,iter,suma_us,cambio_a_us,cambio_b_us,rumbo_deg`.
+2. Avanza tramos de ~13 cm mientras aclare; si deja de aclarar, vuelve a medir el gradiente.
+3. **Los sensores deciden cuándo llegó a la zona clara:** suma < 335 µs (≈0.8 m en la tabla del 30/11).
+4. Ahí la cámara lo lleva a la esquina blanca (0,0): `V,...`.
+
+En la simulación con la calibración real llega a ≤ 3 cm de la esquina blanca desde 1.0–1.4 m en 25–35 s (4 casos, 5 semillas). Sin cámara usa "corre y voltea" y se queda en el borde de la zona clara.
+
 **Apoyo de la cámara (hacia lo oscuro, desde la esquina clara).** A menos de ~0.7 m de la esquina blanca el gris es plano y los sensores no tienen de dónde agarrarse (en el lab, desde ahí se paseaba hasta salirse del tapete, aun con tramos de 26 y 40 cm). Por eso `ZumoGrayLevel` recibe la pose LP_POSE (0x100) de la Pico 2 W por CAN, como `ZumoWaypointFollower`. Si al apretar B está a menos de 0.7 m de la esquina blanca, primero se orienta de espaldas a la esquina (pulsos de giro con el ángulo de la cámara) y avanza en recta por tramos de ~8 cm hasta salir de esa zona; de ahí en adelante deciden los sensores. Al terminar, si hay pose, **regresa con la cámara al punto donde midió lo más oscuro** (en la primera prueba con cámara llegó a 1186 µs en la orilla oscura, se pasó del tapete y, entre regresos y giros, terminó en 660 µs). Sin pose, o sin esquina guardada, funciona solo con sensores. Salida serial: `E,...` (alejarse de la esquina) y `V,...` (volver a lo mejor), con `mov,x,y,theta_deg,dist_m,error_rumbo_deg`.
 
 - **Esquina blanca:** poner el Zumo en la esquina blanca y mandar `w`; imprime `#define WHITE_X`/`WHITE_Y` para pegarlos en `ZumoGrayLevel/main.c` y no repetirlo. `p` imprime la pose.

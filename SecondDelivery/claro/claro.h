@@ -12,7 +12,11 @@
 //   3. Si no, regresa, gira ~70° y prueba otra dirección.
 //   4. Si da más de una vuelta (6 intentos) sin que ninguna dirección mejore: llegó.
 //
-// Apoyo de la cámara (solo hacia lo oscuro): a menos de ~0.7 m de la esquina blanca el
+// Hacia lo claro con cámara (ver descend() en claro.c): los sensores miden el gradiente
+// probando dos rumbos a 90°, avanza cuesta abajo y, cuando la suma de los sensores ya es
+// la de la zona clara, la cámara lo lleva a la esquina blanca (ahí el gris es plano).
+//
+// Apoyo de la cámara hacia lo oscuro: a menos de ~0.7 m de la esquina blanca el
 // gris es plano y los sensores no tienen de dónde agarrarse (lab 30/11). Si hay pose de
 // la cámara y se conoce dónde está la esquina blanca, primero se aleja de ella en línea
 // recta hasta salir de esa zona; de ahí en adelante deciden los sensores.
@@ -46,9 +50,11 @@ typedef struct {
 
 typedef enum {
     CLARO_SIN_MEJORA,   // ninguna dirección mejora: llegó
+    CLARO_ZONA_CLARA,   // hacia lo claro con cámara: los sensores vieron la zona clara
     CLARO_PARO,         // botón de paro
     CLARO_SIN_PISO,     // sensores sin descarga
     CLARO_MAX_PASOS,    // se acabaron los pasos sin llegar
+    CLARO_SIN_CAMARA,   // hacia lo claro con cámara: no llegó la pose
 } claro_result_t;
 
 // dark = false: hacia lo más claro; true: hacia lo más oscuro. corner = esquina blanca
