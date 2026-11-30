@@ -136,6 +136,8 @@ int main(void) {
     run_case("oscuro: r 0.90, mirando a lo claro", true, 0.90f, 45.0f, 225.0f, 0.41f, 1.0f);
     run_case("oscuro: r 1.00, de lado", true, 1.00f, 30.0f, 120.0f, 0.41f, 1.0f);
     run_case("oscuro: r 1.10, gira mas lento", true, 1.10f, 60.0f, 0.0f, 0.30f, 1.0f);
+    run_case("oscuro: desde lo mas claro (r 0.35)", true, 0.35f, 45.0f, 45.0f, 0.41f, 1.0f);
+    run_case("oscuro: desde lo mas claro, de frente", true, 0.30f, 50.0f, 230.0f, 0.41f, 1.0f);
     printf("%d PASS, %d FAIL\n", n_pass, n_fail);
     return n_fail ? 1 : 0;
 }

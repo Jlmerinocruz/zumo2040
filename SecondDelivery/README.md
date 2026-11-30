@@ -109,9 +109,9 @@ Pedido del profesor (30/11): poner el Zumo en cualquier punto del degradado, apr
 **Método: "corre y voltea"** (como la quimiotaxis de una bacteria). Solo compara el gris de dos lugares separados ~13 cm, siempre leyendo **quieto** (32 lecturas, suma de los 5 sensores). No usa la tabla de calibración ni α, ni necesita saber cuánto gira el Zumo:
 
 1. Mide aquí y avanza un tramo de 1 s (~13 cm).
-2. Si allá está más claro (al menos 6 µs), se queda y sigue en esa dirección.
+2. Si allá está más claro (al menos 15 µs, para que los brillos no lo engañen), se queda y sigue en esa dirección.
 3. Si no, regresa el tramo, gira ~70° (500 ms) y prueba otra dirección.
-4. Si en 6 intentos seguidos (más de una vuelta) ninguna dirección aclara, llegó.
+4. Si en 6 intentos seguidos (más de una vuelta) ninguna dirección aclara, llegó. Si eso pasa sin haberse movido (arrancó donde el gris es plano, por ejemplo en lo más claro yendo hacia lo oscuro), repite con tramos de 26 y 40 cm para ver más lejos.
 
 Historia (lab 30/11): la primera versión barría girando sobre su eje y buscaba hacia dónde leían más claro los sensores (están ~4 cm adelante del centro de giro). En el Zumo real la suma brincaba ±100 µs mientras giraba (el chasis se mece con las orugas) y esa diferencia es mayor que la del gris en un círculo de 8 cm, así que se perdía; leyendo quieto por pulsos tampoco funcionó. Comparar lugares a 13 cm da diferencias 3–4 veces mayores.
 

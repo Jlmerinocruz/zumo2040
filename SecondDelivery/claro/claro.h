@@ -10,7 +10,9 @@
 //      Hacia lo oscuro funciona mejor: ahí el gris cambia mucho más con la distancia
 //      (lab 30/11: entre 1.1 y 1.3 m la suma sube ~430 µs; entre 0.5 y 0.7 m, ~15 µs).
 //   3. Si no, regresa, gira ~70° y prueba otra dirección.
-//   4. Si da más de una vuelta (6 intentos) sin que ninguna dirección mejore: llegó.
+//   4. Si da más de una vuelta (6 intentos) sin que ninguna dirección mejore: llegó. Si
+//      eso pasa sin haberse movido (arrancó donde el gris es plano, p. ej. en lo más
+//      claro), repite con tramos de ×2 y ×3 (26 y 40 cm) para ver más lejos.
 //
 // Es el mismo código en el Zumo (../ZumoGrayLevel) y en la PC (make test, con un
 // terreno y un Zumo simulados).
