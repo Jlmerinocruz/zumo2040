@@ -54,10 +54,11 @@ _Static_assert(REFL_COUNT == ALPHA_SENSORS, "5 sensores en los dos módulos");
 // Meta del botón B. Hacia lo oscuro funciona mejor: en la zona clara (< 0.9 m) el gris
 // casi no cambia y el Zumo se quedaba a medio camino (lab 30/11).
 #define B_A_LO_OSCURO true
-// Esquina blanca en coordenadas de la cámara (m). NAN = no se conoce: sin apoyo de la
-// cámara hasta mandar "w" con el Zumo en la esquina (y pegar aquí lo que imprime).
-#define WHITE_X     NAN
-#define WHITE_Y     NAN
+// Esquina blanca en coordenadas de la cámara (m), medida con "w" en el lab (30/11). Si se
+// mueve el tapete o la cámara, volver a mandar "w" con el Zumo en la esquina y pegar aquí
+// lo que imprime (NAN = sin apoyo de la cámara).
+#define WHITE_X     0.592f
+#define WHITE_Y     -1.209f
 #define POSE_WAIT_MS 250    // espera un cuadro nuevo de la cámara (~8 por segundo)
 
 // Tabla con la que arranca: calibración del laboratorio (30/11, diagonal hacia el logo,
