@@ -20,6 +20,7 @@
 #define WHEEL_BASE  0.085f
 #define R_PASS      0.80f       // m: debe terminar más cerca que esto de la esquina blanca
 #define T_MAX       150.0f      // s
+#define R_DARK      1.45f       // m: de aquí en adelante el degradado ya es negro parejo
 
 static const float S[CLARO_SENSORS] = {-0.045f, -0.010f, 0.0f, 0.010f, 0.045f};
 static const float CAL_R[] = {0.5f, 0.7f, 0.9f, 1.1f, 1.3f};
@@ -44,7 +45,7 @@ static float gauss(void) {
 }
 
 static float gray(int i, float x, float y) {
-    float r = sqrtf(x * x + y * y);
+    float r = fminf(sqrtf(x * x + y * y), R_DARK);   // esquina negra: ya no oscurece
     float t;
     if (r <= CAL_R[0]) {
         t = CAL_T[i][0];
@@ -97,7 +98,7 @@ static bool sim_stop(void) { return z.t > T_MAX; }
 
 static int n_pass = 0, n_fail = 0;
 
-static void run_case(const char *name, float r0, float bearing_deg, float head_deg,
+static void run_case(const char *name, bool dark, float r0, float bearing_deg, float head_deg,
                      float g_w, float g_right) {
     float b = bearing_deg * PI / 180.0f;
     z.x = r0 * cosf(b);
@@ -108,9 +109,9 @@ static void run_case(const char *name, float r0, float bearing_deg, float head_d
     z.g_w = g_w;
     z.g_right = g_right;
     const claro_hw_t hw = {sim_read, sim_motors, sim_now, sim_wait, sim_stop};
-    claro_result_t res = claro_run(&hw);
+    claro_result_t res = claro_run(&hw, dark);
     float r = sqrtf(z.x * z.x + z.y * z.y);
-    bool ok = res == CLARO_SIN_MEJORA && r < R_PASS;
+    bool ok = res == CLARO_SIN_MEJORA && (dark ? r > R_DARK - 0.15f : r < R_PASS);
     printf("%s  %-40s r %.2f -> %.2f m en %5.1f s  %s\n", ok ? "PASS" : "FAIL", name, r0, r, z.t,
            claro_result_name(res));
     if (ok) n_pass++; else n_fail++;
@@ -126,12 +127,15 @@ int main(void) {
         float bearing = 30.0f + 15.0f * i;     // dónde está el Zumo
         float toward = bearing + 180.0f;       // rumbo que mira a la esquina blanca
         snprintf(name, sizeof name, "r 1.25, mirando %+.0f deg de lo claro", heads[i]);
-        run_case(name, 1.25f, bearing, toward + heads[i], 0.41f, 1.0f);
+        run_case(name, false, 1.25f, bearing, toward + heads[i], 0.41f, 1.0f);
     }
-    run_case("r 1.05, de espaldas", 1.05f, 45.0f, 45.0f, 0.41f, 1.0f);
-    run_case("gira mas lento (0.30)", 1.20f, 50.0f, 0.0f, 0.30f, 1.0f);
-    run_case("gira 20 % menos a la derecha", 1.20f, 40.0f, 100.0f, 0.41f, 0.8f);
-    run_case("gira 20 % mas a la derecha", 1.20f, 60.0f, 300.0f, 0.41f, 1.2f);
+    run_case("r 1.05, de espaldas", false, 1.05f, 45.0f, 45.0f, 0.41f, 1.0f);
+    run_case("gira mas lento (0.30)", false, 1.20f, 50.0f, 0.0f, 0.30f, 1.0f);
+    run_case("gira 20 % menos a la derecha", false, 1.20f, 40.0f, 100.0f, 0.41f, 0.8f);
+    run_case("gira 20 % mas a la derecha", false, 1.20f, 60.0f, 300.0f, 0.41f, 1.2f);
+    run_case("oscuro: r 0.90, mirando a lo claro", true, 0.90f, 45.0f, 225.0f, 0.41f, 1.0f);
+    run_case("oscuro: r 1.00, de lado", true, 1.00f, 30.0f, 120.0f, 0.41f, 1.0f);
+    run_case("oscuro: r 1.10, gira mas lento", true, 1.10f, 60.0f, 0.0f, 0.30f, 1.0f);
     printf("%d PASS, %d FAIL\n", n_pass, n_fail);
     return n_fail ? 1 : 0;
 }

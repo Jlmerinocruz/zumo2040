@@ -10,9 +10,9 @@
 // la esquina negra (o hacia la blanca: la fila no tiene frente, α ≡ α + 180°).
 // Positivo = el lado derecho (S5) queda más lejos de la esquina blanca. Rango ±90°.
 //
-// Botón B = ir a la zona más clara del degradado solo con los sensores (../claro/claro.h:
-// avanza un tramo; si se aclaró sigue, si no regresa, gira y prueba otra dirección).
-// Con el Zumo en marcha, B otra vez = paro.
+// Botón B = ir a la zona más oscura (o más clara, ver B_A_LO_OSCURO) del degradado solo
+// con los sensores (../claro/claro.h: avanza un tramo; si mejoró sigue, si no regresa,
+// gira y prueba otra dirección). Con el Zumo en marcha, B otra vez = paro.
 //
 // No usa CAN ni cámara: se maneja desde el monitor serial (escribir el comando y
 // "Send"). Comandos:
@@ -23,7 +23,8 @@
 //   m          mide r0 y α
 //   m R A      mide y compara contra la referencia: radio R (m) y α = A (grados)
 //   s          resumen de errores de las mediciones con referencia
-//   g          ir a lo más claro (igual que el botón B)
+//   g          ir a lo más claro
+//   o          ir a lo más oscuro
 // Botón A = "m" sin referencia (prende el LED amarillo mientras lee).
 //
 // Salida en CSV para el reporte:
@@ -44,6 +45,9 @@ _Static_assert(REFL_COUNT == ALPHA_SENSORS, "5 sensores en los dos módulos");
 #define N_READS     32      // lecturas que se promedian en cada medición (~0.1 s)
 #define R_SAME_M    0.005f  // dos calibraciones a menos de esto son el mismo radio
 #define DEG         57.2957795f
+// Meta del botón B. Hacia lo oscuro funciona mejor: en la zona clara (< 0.9 m) el gris
+// casi no cambia y el Zumo se quedaba a medio camino (lab 30/11).
+#define B_A_LO_OSCURO true
 
 // Tabla con la que arranca: calibración del laboratorio (30/11, diagonal hacia el logo,
 // α = 0). Abajo de 1 m el degradado deriva ~5 µs, más que su pendiente, así que la zona
@@ -172,12 +176,12 @@ static void wait_release_b(void) {
     sleep_ms(50);
 }
 
-// Ir a lo más claro: 1 s para quitar la mano, LED amarillo prendido mientras se mueve.
-static void run_claro(void) {
-    printf("# ir a lo mas claro en 1 s (boton B = paro)\n");
+// Ir a lo más claro u oscuro: 1 s para quitar la mano, LED amarillo prendido mientras se mueve.
+static void run_claro(bool dark) {
+    printf("# arranca en 1 s (boton B = paro)\n");
     yellow_led(1);
     sleep_ms(1000);
-    claro_run(&CLARO_HW);
+    claro_run(&CLARO_HW, dark);
     yellow_led(0);
     wait_release_b();
 }
@@ -185,7 +189,8 @@ static void run_claro(void) {
 static void help(void) {
     printf("Comandos: n (nueva calibracion) | c R (calibrar en R m, alfa 0) | t (tabla) |\n"
            "          m [R A] (medir; con referencia R m y A deg) | s (resumen) | x (borrar resumen) |\n"
-           "          g (ir a lo mas claro). Boton A = m, boton B = g (y paro)\n");
+           "          g (ir a lo mas claro) | o (ir a lo mas oscuro).\n"
+           "          Boton A = m, boton B = %s (y paro)\n", B_A_LO_OSCURO ? "o" : "g");
 }
 
 static void run_command(char *line) {
@@ -200,7 +205,8 @@ static void run_command(char *line) {
     case 't': cal_print(); break;
     case 'm': run_measure(k == 2, r, a); break;
     case 's': print_stats(); break;
-    case 'g': run_claro(); break;
+    case 'g': run_claro(false); break;
+    case 'o': run_claro(true); break;
     case 'x': memset(&st, 0, sizeof st); printf("# estadisticas borradas\n"); break;
     default: help();
     }
@@ -235,7 +241,7 @@ int main(void) {
         }
         if (button_b_is_pressed()) {
             wait_release_b();
-            run_claro();
+            run_claro(B_A_LO_OSCURO);
         }
         sleep_ms(5);
     }

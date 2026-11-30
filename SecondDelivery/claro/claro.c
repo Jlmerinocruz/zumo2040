@@ -7,8 +7,8 @@
 #define TURN_MS       500     // giro entre intentos (≈70°; 180° tardó 1.3 s el 30/11)
 #define SETTLE_MS     200     // espera a que deje de mecerse antes de medir
 #define MEASURE_READS 32      // lecturas de cada medición (siempre quieto)
-#define IMPROVE_MIN   6.0f    // µs (suma de 5 sensores): menos que esto no cuenta como "más claro"
-#define MAX_TRIES     6       // intentos seguidos sin aclarar (más de una vuelta) = llegó
+#define IMPROVE_MIN   6.0f    // µs (suma de 5 sensores): menos que esto no cuenta como mejora
+#define MAX_TRIES     6       // intentos seguidos sin mejorar (más de una vuelta) = llegó
 #define MAX_STEPS     60
 
 // Suma de los 5 sensores (µs; menor = más claro). Negativa si algún sensor no bajó.
@@ -33,7 +33,7 @@ static bool move(const claro_hw_t *hw, int32_t left, int32_t right, uint32_t ms)
     return true;
 }
 
-static claro_result_t run(const claro_hw_t *hw) {
+static claro_result_t run(const claro_hw_t *hw, bool dark) {
     float here = level(hw);
     if (here < 0.0f) return CLARO_SIN_PISO;
     int tries = 0;
@@ -41,14 +41,14 @@ static claro_result_t run(const claro_hw_t *hw) {
         if (!move(hw, FWD_COUNTS, FWD_COUNTS, STEP_MS)) return CLARO_PARO;
         float there = level(hw);
         if (there < 0.0f) return CLARO_SIN_PISO;
-        bool better = there < here - IMPROVE_MIN;
+        bool better = dark ? there > here + IMPROVE_MIN : there < here - IMPROVE_MIN;
         printf("P,%d,%c,%.1f,%.1f,%.1f\n", k, better ? 'A' : 'R', here, there, here - there);
-        if (better) {               // se aclaró: se queda ahí y sigue en la misma dirección
+        if (better) {               // mejoró: se queda ahí y sigue en la misma dirección
             here = there;
             tries = 0;
             continue;
         }
-        // No se aclaró: regresa, gira y prueba otra dirección.
+        // No mejoró: regresa, gira y prueba otra dirección.
         if (!move(hw, -FWD_COUNTS, -FWD_COUNTS, STEP_MS)) return CLARO_PARO;
         if (++tries >= MAX_TRIES) return CLARO_SIN_MEJORA;
         if (!move(hw, -PIVOT_COUNTS, PIVOT_COUNTS, TURN_MS)) return CLARO_PARO;
@@ -58,10 +58,10 @@ static claro_result_t run(const claro_hw_t *hw) {
     return CLARO_MAX_PASOS;
 }
 
-claro_result_t claro_run(const claro_hw_t *hw) {
-    printf("# P,paso,accion (A = avanzo y se aclaro, R = regresa y gira),aqui_us,alla_us,mejora_us"
-           " (suma de los 5 sensores; menor = mas claro)\n");
-    claro_result_t r = run(hw);
+claro_result_t claro_run(const claro_hw_t *hw, bool dark) {
+    printf("# hacia lo mas %s. P,paso,accion (A = avanzo y mejoro, R = regresa y gira),aqui_us,"
+           "alla_us,diferencia_us (suma de los 5 sensores; menor = mas claro)\n", dark ? "oscuro" : "claro");
+    claro_result_t r = run(hw, dark);
     hw->motors(0, 0);
     printf("# fin: %s\n", claro_result_name(r));
     return r;
@@ -69,7 +69,7 @@ claro_result_t claro_run(const claro_hw_t *hw) {
 
 const char *claro_result_name(claro_result_t r) {
     switch (r) {
-    case CLARO_SIN_MEJORA: return "LLEGO (ninguna direccion se aclara)";
+    case CLARO_SIN_MEJORA: return "LLEGO (ninguna direccion mejora)";
     case CLARO_PARO:       return "PARO (boton B)";
     case CLARO_SIN_PISO:   return "SIN PISO (sensores sin descarga)";
     case CLARO_MAX_PASOS:  return "SE ACABARON LOS PASOS";

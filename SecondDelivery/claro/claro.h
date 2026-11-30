@@ -1,13 +1,16 @@
-// Ir a la zona más clara del degradado solo con los sensores de reflectancia.
+// Ir a la zona más clara (o a la más oscura) del degradado solo con los sensores de
+// reflectancia.
 //
 // Como una bacteria (quimiotaxis "corre y voltea"): solo compara el gris de dos lugares
 // separados ~13 cm, siempre leyendo quieto. No usa la tabla de calibración ni α, ni
 // necesita saber cuánto gira el Zumo.
 //
 //   1. Mide aquí (suma de los 5 sensores, 32 lecturas) y avanza un tramo.
-//   2. Si allá está más claro, se queda y sigue en esa dirección.
+//   2. Si allá está más claro (o más oscuro, según la meta), se queda y sigue así.
+//      Hacia lo oscuro funciona mejor: ahí el gris cambia mucho más con la distancia
+//      (lab 30/11: entre 1.1 y 1.3 m la suma sube ~430 µs; entre 0.5 y 0.7 m, ~15 µs).
 //   3. Si no, regresa, gira ~70° y prueba otra dirección.
-//   4. Si da más de una vuelta (6 intentos) sin que ninguna dirección aclare: llegó.
+//   4. Si da más de una vuelta (6 intentos) sin que ninguna dirección mejore: llegó.
 //
 // Es el mismo código en el Zumo (../ZumoGrayLevel) y en la PC (make test, con un
 // terreno y un Zumo simulados).
@@ -30,13 +33,14 @@ typedef struct {
 } claro_hw_t;
 
 typedef enum {
-    CLARO_SIN_MEJORA,   // ninguna dirección aclara: llegó
+    CLARO_SIN_MEJORA,   // ninguna dirección mejora: llegó
     CLARO_PARO,         // botón de paro
     CLARO_SIN_PISO,     // sensores sin descarga
     CLARO_MAX_PASOS,    // se acabaron los pasos sin llegar
 } claro_result_t;
 
-claro_result_t claro_run(const claro_hw_t *hw);
+// dark = false: hacia lo más claro; true: hacia lo más oscuro.
+claro_result_t claro_run(const claro_hw_t *hw, bool dark);
 const char *claro_result_name(claro_result_t r);
 
 #endif

@@ -115,7 +115,9 @@ Pedido del profesor (30/11): poner el Zumo en cualquier punto del degradado, apr
 
 Historia (lab 30/11): la primera versión barría girando sobre su eje y buscaba hacia dónde leían más claro los sensores (están ~4 cm adelante del centro de giro). En el Zumo real la suma brincaba ±100 µs mientras giraba (el chasis se mece con las orugas) y esa diferencia es mayor que la del gris en un círculo de 8 cm, así que se perdía; leyendo quieto por pulsos tampoco funcionó. Comparar lugares a 13 cm da diferencias 3–4 veces mayores.
 
-En la simulación (`claro/make test`, con el meneo al moverse) llega de r = 1.25 m a 0.43–0.66 m en 29–54 s, sin importar hacia dónde mire al inicio, aunque gire más lento o distinto a cada lado. Salida serial: `P,paso,accion,aqui_us,alla_us,mejora_us` por tramo (A = avanzó y se aclaró, R = regresa y gira).
+**Hacia lo oscuro (botón B por defecto, `B_A_LO_OSCURO` en `ZumoGrayLevel/main.c`; por serial `o` = oscuro y `g` = claro).** En el lab (30/11) hacia lo claro se quedaba a medio camino: abajo de ~0.9 m el gris casi no cambia (en la calibración, la suma de los 5 sensores sube ~15 µs entre 0.5 y 0.7 m contra ~430 µs entre 1.1 y 1.3 m), así que las diferencias quedan del tamaño del ruido y de los brillos. Hacia lo oscuro el gris cambia cada vez más, así que la señal crece conforme avanza.
+
+En la simulación (`claro/make test`, con el meneo al moverse) llega de r = 1.25 m a 0.43–0.66 m en 29–54 s hacia lo claro, y de 0.9–1.1 m hasta la zona negra (1.45 m en el modelo) en ~30 s hacia lo oscuro, sin importar hacia dónde mire al inicio, aunque gire más lento o distinto a cada lado. Salida serial: `P,paso,accion,aqui_us,alla_us,mejora_us` por tramo (A = avanzó y se aclaró, R = regresa y gira).
 
 **Cámara (opcional, como evidencia):** el Zumo no la usa para decidir. Con la GUI o el log de la Pico abiertos se puede registrar la trayectoria del marcador y medir al final la distancia a la esquina blanca.
 
