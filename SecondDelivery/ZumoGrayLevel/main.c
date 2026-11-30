@@ -33,12 +33,15 @@
 //   p          imprime la pose de la cámara
 //   w          guarda la pose actual como esquina blanca, el (0,0) del degradado
 //   k          guarda la pose actual como esquina oscura, el (1,1)
+//   l          localiza con el gris: radio (tabla) y dirección de la esquina blanca
+//              respecto al frente (gradiente); compara contra la cámara
 // Botón A = "m" sin referencia (prende el LED amarillo mientras lee).
 //
 // Salida en CSV para el reporte:
 //   C,r_m,t1,t2,t3,t4,t5                          (calibración, µs)
 //   M,t1..t5,r0_m,alfa_deg,en_tabla[,r_ref,a_ref,err_r_mm,err_a_deg]
 //   G,iter,suma_us,cambio_a_us,cambio_b_us,rumbo_deg  (gradiente medido por los sensores)
+//   L,r_sens_m,r_cam_m,err_r_mm,beta_sens_deg,beta_cam_deg,err_beta_deg,en_tabla  (comando l)
 //   P,paso,accion,aqui_us,alla_us,mejora_us        ("ir a lo más claro/oscuro")
 //   E,... / V,...                                   (movimientos con la cámara)
 #include <math.h>
@@ -310,11 +313,41 @@ static void run_claro(bool dark) {
     wait_release_b();
 }
 
+// Localización con el gris (comando "l"): el gris solo depende de la distancia a la
+// esquina blanca, así que los sensores dan el radio r (tabla) y, con el gradiente, hacia
+// dónde queda la esquina respecto al frente (β). Con r y β se sabe en qué arco está y hacia
+// dónde mira respecto a la esquina; el punto exacto del arco no se puede saber con el gris
+// (todo el arco se ve igual). La cámara da la referencia para comparar.
+static void locate(void) {
+    if (isnan(corner.x)) { printf("# sin esquina blanca (w)\n"); return; }
+    float t[REFL_COUNT], a, r0, beta, x, y, th;
+    if (!measure(t)) return;
+    bool in_range = alpha_estimate(&cal, t, &a, &r0);
+    if (!claro_gradient(&CLARO_HW, &beta) || !camera_pose(&x, &y, &th)) {
+        printf("# no se pudo medir el gradiente (¿camara?)\n");
+        return;
+    }
+    float sx = x + SENSOR_AHEAD * cosf(th), sy = y + SENSOR_AHEAD * sinf(th);
+    float r_cam = hypotf(sx - corner.x, sy - corner.y);
+    float b_cam = remainderf(atan2f(corner.y - sy, corner.x - sx) - th, 6.2831853f);
+    float er = (r0 - r_cam) * 1000.0f, eb = remainderf(beta - b_cam, 6.2831853f) * DEG;
+    printf("L,%.3f,%.3f,%.0f,%.1f,%.1f,%.1f,%d\n", r0, r_cam, er, beta * DEG, b_cam * DEG, eb, in_range);
+    printf("# sensores: r = %.3f m, esquina blanca a %.0f deg del frente%s\n", r0, beta * DEG,
+           in_range ? "" : " (r FUERA DE LA TABLA)");
+    printf("# camara:   r = %.3f m, esquina blanca a %.0f deg del frente | error r %.0f mm, angulo %.0f deg\n",
+           r_cam, b_cam * DEG, er, eb);
+    if (!isnan(dark_corner.x)) {
+        float side = hypotf(dark_corner.x - corner.x, dark_corner.y - corner.y) / sqrtf(2.0f);
+        printf("# normalizado (lado = 1): r sensores %.2f, camara %.2f\n", r0 / side, r_cam / side);
+    }
+}
+
 static void help(void) {
     printf("Comandos: n (nueva calibracion) | c [R] (calibrar en R m o con la camara, alfa 0) |\n"
            "          t (tabla) | m [R A] (medir; referencia R m y A deg o la camara) |\n"
            "          s (resumen) | x (borrar resumen) | g / o (ir a lo mas claro / oscuro) |\n"
-           "          p (pose camara) | w / k (guardar esquina blanca (0,0) / oscura (1,1)).\n"
+           "          p (pose camara) | w / k (guardar esquina blanca (0,0) / oscura (1,1)) |\n"
+           "          l (localizar con el gris: r y hacia donde queda la esquina blanca).\n"
            "          Boton A = m, boton B = %s (y paro)\n", B_A_LO_OSCURO ? "o" : "g");
 }
 
@@ -330,6 +363,7 @@ static void run_command(char *line) {
     case 'g': run_claro(false); break;
     case 'o': run_claro(true); break;
     case 'p': case 'w': case 'k': print_pose(line[0]); break;
+    case 'l': locate(); break;
     case 'x': memset(&st, 0, sizeof st); printf("# estadisticas borradas\n"); break;
     default: help();
     }
