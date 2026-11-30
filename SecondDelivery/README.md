@@ -119,7 +119,7 @@ En la simulación (`claro/make test`, con el meneo al moverse) llega de r = 1.25
 
 **Cámara (opcional, como evidencia):** el Zumo no la usa para decidir. Con la GUI o el log de la Pico abiertos se puede registrar la trayectoria del marcador y medir al final la distancia a la esquina blanca.
 
-Limitaciones: el logo blanco de la esquina oscura y la orilla blanca del tapete también son "más claros"; arrancar a más de ~15 cm de ellos. El tiempo de barrido y de avance son constantes de `claro.c` (`STEP_MS`, `TURN_MS`, `IMPROVE_MIN`, `PIVOT_COUNTS`, `FWD_COUNTS`).
+Limitaciones: el logo blanco de la esquina oscura y la orilla blanca del tapete también son "más claros"; arrancar a más de ~15 cm de ellos. Los tiempos de avance y de giro son constantes de `claro.c` (`STEP_MS`, `TURN_MS`, `IMPROVE_MIN`, `PIVOT_COUNTS`, `FWD_COUNTS`).
 
 ## Cómo funciona el seguidor (`follower.c`)
 
