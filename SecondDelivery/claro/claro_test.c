@@ -5,7 +5,8 @@
 // Compila el MISMO claro.c que el Zumo (../ZumoGrayLevel). El degradado sale de la
 // calibración del laboratorio del 30/11 (logs/gris_30nov.txt, 0.5–1.3 m), plano abajo
 // de 0.5 m, con ruido por lectura y una ondulación de ±2 µs por sensor (brillos de las
-// lámparas). El Zumo gira solo el 41 % de lo que se le manda (180° en 1.3 s, medido el
+// lámparas). Los casos "+ camara" tienen pose con ruido y la esquina blanca en (0,0).
+// El Zumo gira solo el 41 % de lo que se le manda (180° en 1.3 s, medido el
 // 30/11) y, mientras se mueve, las orugas mecen el chasis: la lectura oscila ±80 µs a
 // 8 Hz (como en el log del lab del 30/11). Cada caso imprime PASS o FAIL; regresa 0 solo si todos pasan.
 #include <math.h>
@@ -96,9 +97,18 @@ static uint32_t sim_now(void) { return (uint32_t)(z.t * 1000.0f); }
 static void sim_wait(uint32_t ms) { advance(ms * 0.001f); }
 static bool sim_stop(void) { return z.t > T_MAX; }
 
+// Cámara: pose con ruido (±1 cm, ±3°) y 0.25 s por consulta (espera un cuadro nuevo).
+static bool sim_pose(float *x, float *y, float *th) {
+    advance(0.25f);
+    *x = z.x + 0.01f * gauss();
+    *y = z.y + 0.01f * gauss();
+    *th = z.th + 0.05f * gauss();
+    return true;
+}
+
 static int n_pass = 0, n_fail = 0;
 
-static void run_case(const char *name, bool dark, float r0, float bearing_deg, float head_deg,
+static void run_case(const char *name, bool dark, bool cam, float r0, float bearing_deg, float head_deg,
                      float g_w, float g_right) {
     float b = bearing_deg * PI / 180.0f;
     z.x = r0 * cosf(b);
@@ -108,8 +118,9 @@ static void run_case(const char *name, bool dark, float r0, float bearing_deg, f
     z.vl = z.vr = 0.0f;
     z.g_w = g_w;
     z.g_right = g_right;
-    const claro_hw_t hw = {sim_read, sim_motors, sim_now, sim_wait, sim_stop};
-    claro_result_t res = claro_run(&hw, dark);
+    const claro_hw_t hw = {sim_read, sim_motors, sim_now, sim_wait, sim_stop, sim_pose};
+    const claro_corner_t corner = {0.0f, 0.0f};
+    claro_result_t res = claro_run(&hw, dark, cam ? &corner : NULL);
     float r = sqrtf(z.x * z.x + z.y * z.y);
     bool ok = res == CLARO_SIN_MEJORA && (dark ? r > R_DARK - 0.15f : r < R_PASS);
     printf("%s  %-40s r %.2f -> %.2f m en %5.1f s  %s\n", ok ? "PASS" : "FAIL", name, r0, r, z.t,
@@ -127,17 +138,19 @@ int main(void) {
         float bearing = 30.0f + 15.0f * i;     // dónde está el Zumo
         float toward = bearing + 180.0f;       // rumbo que mira a la esquina blanca
         snprintf(name, sizeof name, "r 1.25, mirando %+.0f deg de lo claro", heads[i]);
-        run_case(name, false, 1.25f, bearing, toward + heads[i], 0.41f, 1.0f);
+        run_case(name, false, false, 1.25f, bearing, toward + heads[i], 0.41f, 1.0f);
     }
-    run_case("r 1.05, de espaldas", false, 1.05f, 45.0f, 45.0f, 0.41f, 1.0f);
-    run_case("gira mas lento (0.30)", false, 1.20f, 50.0f, 0.0f, 0.30f, 1.0f);
-    run_case("gira 20 % menos a la derecha", false, 1.20f, 40.0f, 100.0f, 0.41f, 0.8f);
-    run_case("gira 20 % mas a la derecha", false, 1.20f, 60.0f, 300.0f, 0.41f, 1.2f);
-    run_case("oscuro: r 0.90, mirando a lo claro", true, 0.90f, 45.0f, 225.0f, 0.41f, 1.0f);
-    run_case("oscuro: r 1.00, de lado", true, 1.00f, 30.0f, 120.0f, 0.41f, 1.0f);
-    run_case("oscuro: r 1.10, gira mas lento", true, 1.10f, 60.0f, 0.0f, 0.30f, 1.0f);
-    run_case("oscuro: desde lo mas claro (r 0.35)", true, 0.35f, 45.0f, 45.0f, 0.41f, 1.0f);
-    run_case("oscuro: desde lo mas claro, de frente", true, 0.30f, 50.0f, 230.0f, 0.41f, 1.0f);
+    run_case("r 1.05, de espaldas", false, false, 1.05f, 45.0f, 45.0f, 0.41f, 1.0f);
+    run_case("gira mas lento (0.30)", false, false, 1.20f, 50.0f, 0.0f, 0.30f, 1.0f);
+    run_case("gira 20 % menos a la derecha", false, false, 1.20f, 40.0f, 100.0f, 0.41f, 0.8f);
+    run_case("gira 20 % mas a la derecha", false, false, 1.20f, 60.0f, 300.0f, 0.41f, 1.2f);
+    run_case("oscuro: r 0.90, mirando a lo claro", true, false, 0.90f, 45.0f, 225.0f, 0.41f, 1.0f);
+    run_case("oscuro: r 1.00, de lado", true, false, 1.00f, 30.0f, 120.0f, 0.41f, 1.0f);
+    run_case("oscuro: r 1.10, gira mas lento", true, false, 1.10f, 60.0f, 0.0f, 0.30f, 1.0f);
+    run_case("oscuro + camara: desde lo mas claro (r 0.35)", true, true, 0.35f, 45.0f, 45.0f, 0.41f, 1.0f);
+    run_case("oscuro + camara: desde lo mas claro, de frente", true, true, 0.30f, 50.0f, 230.0f, 0.41f, 1.0f);
+    run_case("oscuro + camara: r 0.20, de lado", true, true, 0.20f, 40.0f, 130.0f, 0.41f, 1.0f);
+    run_case("oscuro + camara: ya fuera de lo plano", true, true, 1.00f, 45.0f, 45.0f, 0.41f, 1.0f);
     printf("%d PASS, %d FAIL\n", n_pass, n_fail);
     return n_fail ? 1 : 0;
 }

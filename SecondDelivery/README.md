@@ -111,7 +111,7 @@ Pedido del profesor (30/11): poner el Zumo en cualquier punto del degradado, apr
 1. Mide aquí y avanza un tramo de 1 s (~13 cm).
 2. Si allá está más claro (al menos 15 µs, para que los brillos no lo engañen), se queda y sigue en esa dirección.
 3. Si no, regresa el tramo, gira ~70° (500 ms) y prueba otra dirección.
-4. Si en 6 intentos seguidos (más de una vuelta) ninguna dirección aclara, llegó. Si eso pasa sin haberse movido (arrancó donde el gris es plano, por ejemplo en lo más claro yendo hacia lo oscuro), repite con tramos de 26 y 40 cm para ver más lejos.
+4. Si en 6 intentos seguidos (más de una vuelta) ninguna dirección aclara, llegó.
 
 Historia (lab 30/11): la primera versión barría girando sobre su eje y buscaba hacia dónde leían más claro los sensores (están ~4 cm adelante del centro de giro). En el Zumo real la suma brincaba ±100 µs mientras giraba (el chasis se mece con las orugas) y esa diferencia es mayor que la del gris en un círculo de 8 cm, así que se perdía; leyendo quieto por pulsos tampoco funcionó. Comparar lugares a 13 cm da diferencias 3–4 veces mayores.
 
@@ -119,7 +119,10 @@ Historia (lab 30/11): la primera versión barría girando sobre su eje y buscaba
 
 En la simulación (`claro/make test`, con el meneo al moverse) llega de r = 1.25 m a 0.43–0.66 m en 29–54 s hacia lo claro, y de 0.9–1.1 m hasta la zona negra (1.45 m en el modelo) en ~30 s hacia lo oscuro, sin importar hacia dónde mire al inicio, aunque gire más lento o distinto a cada lado. Salida serial: `P,paso,accion,aqui_us,alla_us,mejora_us` por tramo (A = avanzó y se aclaró, R = regresa y gira).
 
-**Cámara (opcional, como evidencia):** el Zumo no la usa para decidir. Con la GUI o el log de la Pico abiertos se puede registrar la trayectoria del marcador y medir al final la distancia a la esquina blanca.
+**Apoyo de la cámara (hacia lo oscuro, desde la esquina clara).** A menos de ~0.7 m de la esquina blanca el gris es plano y los sensores no tienen de dónde agarrarse (en el lab, desde ahí se paseaba hasta salirse del tapete, aun con tramos de 26 y 40 cm). Por eso `ZumoGrayLevel` recibe la pose LP_POSE (0x100) de la Pico 2 W por CAN, como `ZumoWaypointFollower`. Si al apretar B está a menos de 0.7 m de la esquina blanca, primero se orienta de espaldas a la esquina (pulsos de giro con el ángulo de la cámara) y avanza en recta por tramos de ~8 cm hasta salir de esa zona; de ahí en adelante deciden los sensores. Sin pose, o sin esquina guardada, funciona solo con sensores. Salida serial: `E,mov,x,y,theta_deg,dist_esquina_m,error_rumbo_deg`.
+
+- **Esquina blanca:** poner el Zumo en la esquina blanca y mandar `w`; imprime `#define WHITE_X`/`WHITE_Y` para pegarlos en `ZumoGrayLevel/main.c` y no repetirlo. `p` imprime la pose.
+- Hace falta la Pico 2 W con `PicoLPBridge` y la cámara del lab, igual que en la vuelta.
 
 Limitaciones: el logo blanco de la esquina oscura y la orilla blanca del tapete también son "más claros"; arrancar a más de ~15 cm de ellos. Los tiempos de avance y de giro son constantes de `claro.c` (`STEP_MS`, `TURN_MS`, `IMPROVE_MIN`, `PIVOT_COUNTS`, `FWD_COUNTS`).
 

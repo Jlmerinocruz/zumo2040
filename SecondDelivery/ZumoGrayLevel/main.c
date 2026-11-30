@@ -14,8 +14,11 @@
 // con los sensores (../claro/claro.h: avanza un tramo; si mejoró sigue, si no regresa,
 // gira y prueba otra dirección). Con el Zumo en marcha, B otra vez = paro.
 //
-// No usa CAN ni cámara: se maneja desde el monitor serial (escribir el comando y
-// "Send"). Comandos:
+// Cámara (opcional, solo para "ir a lo más oscuro"): recibe LP_POSE (0x100) de la Pico 2 W
+// por CAN, como ZumoWaypointFollower. Si arranca cerca de la esquina blanca, donde el
+// gris es plano, primero se aleja de ella con la pose; luego deciden los sensores.
+//
+// Se maneja desde el monitor serial (escribir el comando y "Send"). Comandos:
 //   n          nueva calibración (borra la tabla y las estadísticas)
 //   x          borra solo las estadísticas (entre la prueba de radio y la de α)
 //   c R        calibra en el radio R (m) con α = 0: guarda los 5 tiempos
@@ -25,6 +28,8 @@
 //   s          resumen de errores de las mediciones con referencia
 //   g          ir a lo más claro
 //   o          ir a lo más oscuro
+//   p          imprime la pose de la cámara
+//   w          guarda la pose actual como esquina blanca (poner el Zumo en la esquina)
 // Botón A = "m" sin referencia (prende el LED amarillo mientras lee).
 //
 // Salida en CSV para el reporte:
@@ -38,6 +43,7 @@
 #include <pololu_zumo_2040_robot.h>
 #include "alpha.h"
 #include "claro.h"
+#include "lp_can.h"
 #include "reflectance.h"
 
 _Static_assert(REFL_COUNT == ALPHA_SENSORS, "5 sensores en los dos módulos");
@@ -48,6 +54,11 @@ _Static_assert(REFL_COUNT == ALPHA_SENSORS, "5 sensores en los dos módulos");
 // Meta del botón B. Hacia lo oscuro funciona mejor: en la zona clara (< 0.9 m) el gris
 // casi no cambia y el Zumo se quedaba a medio camino (lab 30/11).
 #define B_A_LO_OSCURO true
+// Esquina blanca en coordenadas de la cámara (m). NAN = no se conoce: sin apoyo de la
+// cámara hasta mandar "w" con el Zumo en la esquina (y pegar aquí lo que imprime).
+#define WHITE_X     NAN
+#define WHITE_Y     NAN
+#define POSE_WAIT_MS 250    // espera un cuadro nuevo de la cámara (~8 por segundo)
 
 // Tabla con la que arranca: calibración del laboratorio (30/11, diagonal hacia el logo,
 // α = 0). Abajo de 1 m el degradado deriva ~5 µs, más que su pendiente, así que la zona
@@ -157,6 +168,42 @@ static void print_stats(void) {
            st.sum_a / st.n, sqrtf(st.sq_a / st.n), st.max_a);
 }
 
+static bool can_ok;
+static claro_corner_t corner = {WHITE_X, WHITE_Y};
+
+// Pose de la cámara: vacía lo que el MCP2515 tenga guardado (puede ser viejo: solo
+// guarda 2 mensajes), espera un cuadro nuevo y se queda con la última pose que llegó.
+static bool camera_pose(float *x, float *y, float *theta) {
+    if (!can_ok) return false;
+    can_frame_t f;
+    pose_t p;
+    bool got = false;
+    while (mcp2515_read_message(&f)) {}
+    sleep_ms(POSE_WAIT_MS);
+    while (mcp2515_read_message(&f))
+        if (lp_decode(&f, &p)) got = true;
+    if (!got) return false;
+    *x = p.x;
+    *y = p.y;
+    *theta = p.theta;
+    return true;
+}
+
+static void print_pose(bool save_corner) {
+    float x, y, th;
+    if (!camera_pose(&x, &y, &th)) {
+        printf("# sin pose de la camara (%s)\n", can_ok ? "¿Pico y camara prendidas? ¿marcador visible?"
+                                                         : "MCP2515 no responde: ¿switch en ON?");
+        return;
+    }
+    printf("# pose: x=%.3f y=%.3f theta=%.1f deg\n", x, y, th * DEG);
+    if (save_corner) {
+        corner = (claro_corner_t){x, y};
+        printf("# esquina blanca guardada. Para no repetirlo, en main.c:\n"
+               "#define WHITE_X     %.3ff\n#define WHITE_Y     %.3ff\n", x, y);
+    }
+}
+
 // Funciones del Zumo para claro.c.
 static bool claro_read(float t_us[CLARO_SENSORS], int n) { return refl_read_avg(t_us, n) == 0; }
 static uint32_t claro_now(void) { return to_ms_since_boot(get_absolute_time()); }
@@ -169,6 +216,7 @@ static const claro_hw_t CLARO_HW = {
     .now_ms = claro_now,
     .wait_ms = claro_wait,
     .stop_requested = claro_stop,
+    .pose = camera_pose,
 };
 
 static void wait_release_b(void) {
@@ -181,7 +229,8 @@ static void run_claro(bool dark) {
     printf("# arranca en 1 s (boton B = paro)\n");
     yellow_led(1);
     sleep_ms(1000);
-    claro_run(&CLARO_HW, dark);
+    if (dark && isnan(corner.x)) printf("# sin esquina blanca (comando w): solo sensores\n");
+    claro_run(&CLARO_HW, dark, isnan(corner.x) ? NULL : &corner);
     yellow_led(0);
     wait_release_b();
 }
@@ -189,7 +238,8 @@ static void run_claro(bool dark) {
 static void help(void) {
     printf("Comandos: n (nueva calibracion) | c R (calibrar en R m, alfa 0) | t (tabla) |\n"
            "          m [R A] (medir; con referencia R m y A deg) | s (resumen) | x (borrar resumen) |\n"
-           "          g (ir a lo mas claro) | o (ir a lo mas oscuro).\n"
+           "          g (ir a lo mas claro) | o (ir a lo mas oscuro) | p (pose camara) |\n"
+           "          w (guardar esquina blanca).\n"
            "          Boton A = m, boton B = %s (y paro)\n", B_A_LO_OSCURO ? "o" : "g");
 }
 
@@ -207,6 +257,8 @@ static void run_command(char *line) {
     case 's': print_stats(); break;
     case 'g': run_claro(false); break;
     case 'o': run_claro(true); break;
+    case 'p': print_pose(false); break;
+    case 'w': print_pose(true); break;
     case 'x': memset(&st, 0, sizeof st); printf("# estadisticas borradas\n"); break;
     default: help();
     }
@@ -217,10 +269,17 @@ int main(void) {
     refl_init();
     motors_init();   // después de refl_init: GP14/GP15 pasan de salida en bajo a PWM
     cal = CAL_DEFAULT;
+    gpio_init(6);    // reloj de los LEDs RGB en bajo: GP3 (MOSI del MCP2515) es también sus datos
+    gpio_put(6, 0);
+    gpio_set_dir(6, GPIO_OUT);
+    mcp2515_init(MCP2515_PINS_ZUMO);
+    can_ok = mcp2515_start();
     // Espera al monitor serial a lo más 3 s: sin cable USB (solo pilas) también arranca.
     for (int i = 0; i < 60 && !stdio_usb_connected(); i++) sleep_ms(50);
     sleep_ms(500);
     printf("\n--- Zumo: radio y alfa con reflectancia (%d lecturas por medicion) ---\n", N_READS);
+    printf("# CAN %s | esquina blanca: %s\n", can_ok ? "OK" : "SIN RESPUESTA (switch en ON?)",
+           isnan(corner.x) ? "no guardada (comando w)" : "guardada");
     cal_check();
     help();
 

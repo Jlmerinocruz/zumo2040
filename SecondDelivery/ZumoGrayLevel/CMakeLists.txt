@@ -32,7 +32,9 @@ project(ZumoGrayLevel C CXX ASM)
 pico_sdk_init()
 
 # alpha.c y claro.c son los mismos que prueba la PC (../alpha y ../claro, make test).
-add_executable(ZumoGrayLevel main.c reflectance.c ../alpha/alpha.c ../claro/claro.c)
+# mcp2515.c y lp_can.c (pose de la cámara por CAN) son los mismos de ZumoWaypointFollower.
+add_executable(ZumoGrayLevel main.c reflectance.c ../alpha/alpha.c ../claro/claro.c
+        ../common/mcp2515.c ../ZumoWaypointFollower/lp_can.c)
 
 # Librería de Pololu (botones, LED amarillo y motores)
 add_subdirectory(../../zumo-2040-robot/c/pololu_zumo_2040_robot pololu_zumo_2040_robot)
@@ -45,12 +47,15 @@ pico_enable_stdio_usb(ZumoGrayLevel 1)
 
 target_link_libraries(ZumoGrayLevel
         pico_stdlib
+        hardware_spi
         pololu_zumo_2040_robot)
 
 target_include_directories(ZumoGrayLevel PRIVATE
         ${CMAKE_CURRENT_LIST_DIR}
         ${CMAKE_CURRENT_LIST_DIR}/../alpha
         ${CMAKE_CURRENT_LIST_DIR}/../claro
+        ${CMAKE_CURRENT_LIST_DIR}/../common
+        ${CMAKE_CURRENT_LIST_DIR}/../ZumoWaypointFollower
 )
 target_compile_options(ZumoGrayLevel PRIVATE -Wall -Wextra)
 pico_add_extra_outputs(ZumoGrayLevel)

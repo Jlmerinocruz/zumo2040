@@ -10,9 +10,12 @@
 //      Hacia lo oscuro funciona mejor: ahí el gris cambia mucho más con la distancia
 //      (lab 30/11: entre 1.1 y 1.3 m la suma sube ~430 µs; entre 0.5 y 0.7 m, ~15 µs).
 //   3. Si no, regresa, gira ~70° y prueba otra dirección.
-//   4. Si da más de una vuelta (6 intentos) sin que ninguna dirección mejore: llegó. Si
-//      eso pasa sin haberse movido (arrancó donde el gris es plano, p. ej. en lo más
-//      claro), repite con tramos de ×2 y ×3 (26 y 40 cm) para ver más lejos.
+//   4. Si da más de una vuelta (6 intentos) sin que ninguna dirección mejore: llegó.
+//
+// Apoyo de la cámara (solo hacia lo oscuro): a menos de ~0.7 m de la esquina blanca el
+// gris es plano y los sensores no tienen de dónde agarrarse (lab 30/11). Si hay pose de
+// la cámara y se conoce dónde está la esquina blanca, primero se aleja de ella en línea
+// recta hasta salir de esa zona; de ahí en adelante deciden los sensores.
 //
 // Es el mismo código en el Zumo (../ZumoGrayLevel) y en la PC (make test, con un
 // terreno y un Zumo simulados).
@@ -32,7 +35,14 @@ typedef struct {
     uint32_t (*now_ms)(void);
     void (*wait_ms)(uint32_t ms);
     bool (*stop_requested)(void);                  // botón de paro
+    // Pose reciente de la cámara (m, m, rad; 0 = +x, antihorario). false = no hay.
+    // NULL = sin cámara.
+    bool (*pose)(float *x, float *y, float *theta);
 } claro_hw_t;
+
+typedef struct {
+    float x, y;   // m, esquina blanca en coordenadas de la cámara
+} claro_corner_t;
 
 typedef enum {
     CLARO_SIN_MEJORA,   // ninguna dirección mejora: llegó
@@ -41,8 +51,9 @@ typedef enum {
     CLARO_MAX_PASOS,    // se acabaron los pasos sin llegar
 } claro_result_t;
 
-// dark = false: hacia lo más claro; true: hacia lo más oscuro.
-claro_result_t claro_run(const claro_hw_t *hw, bool dark);
+// dark = false: hacia lo más claro; true: hacia lo más oscuro. corner = esquina blanca
+// para el apoyo de la cámara (NULL = solo sensores).
+claro_result_t claro_run(const claro_hw_t *hw, bool dark, const claro_corner_t *corner);
 const char *claro_result_name(claro_result_t r);
 
 #endif
