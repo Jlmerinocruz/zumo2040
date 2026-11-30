@@ -5,12 +5,13 @@
 // círculo y leen más claro justo cuando el frente apunta hacia lo más claro.
 //
 // Cada paso:
-//   1. Barrido: gira a la izquierda SCAN_MS (más de una vuelta) leyendo la suma de los 5
-//      sensores. La diferencia entre lo más oscuro y lo más claro del barrido (amplitud)
-//      dice qué tanto cambia el gris alrededor.
+//   1. Barrido: gira a la izquierda por pulsos cortos (más de una vuelta) y, quieto
+//      después de cada pulso, lee la suma de los 5 sensores (girando, las orugas mecen el
+//      chasis y la lectura brinca). La diferencia entre lo más oscuro y lo más claro del
+//      barrido (amplitud) dice qué tanto cambia el gris alrededor.
 //   2. Si la amplitud es casi cero, el piso ya es plano: llegó a lo más claro.
-//   3. Alinear: sigue girando hasta volver a pasar por lo más claro, detecta el mínimo
-//      local y regresa el tiempo que se pasó. El Zumo queda mirando hacia lo más claro.
+//   3. Alinear: sigue girando por pulsos hasta volver a lo más claro y, en cuanto se
+//      oscurece, regresa un pulso. El Zumo queda mirando hacia lo más claro.
 //   4. Avanza un tramo corto y compara (quieto, 32 lecturas) contra antes de avanzar.
 //      Dos tramos seguidos sin aclararse = llegó (el gris ya no mejora).
 //

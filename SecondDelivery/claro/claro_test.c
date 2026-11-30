@@ -6,7 +6,8 @@
 // calibración del laboratorio del 30/11 (logs/gris_30nov.txt, 0.5–1.3 m), plano abajo
 // de 0.5 m, con ruido por lectura y una ondulación de ±2 µs por sensor (brillos de las
 // lámparas). El Zumo gira solo el 41 % de lo que se le manda (180° en 1.3 s, medido el
-// 30/11). Cada caso imprime PASS o FAIL; regresa 0 solo si todos pasan.
+// 30/11) y, mientras se mueve, las orugas mecen el chasis: la lectura oscila ±80 µs a
+// 8 Hz (como en el log del lab del 30/11). Cada caso imprime PASS o FAIL; regresa 0 solo si todos pasan.
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -72,11 +73,12 @@ static bool sim_read(float t_us[CLARO_SENSORS], int n) {
     for (int k = 0; k < n; k++) {
         advance(READ_S);
         float hx = cosf(z.th), hy = sinf(z.th);
+        float rock = (z.vl != 0.0f || z.vr != 0.0f) ? 16.0f * sinf(2.0f * PI * 8.0f * z.t) : 0.0f;
         for (int i = 0; i < CLARO_SENSORS; i++) {
             // s > 0 = lado derecho del Zumo
             float px = z.x + SENSOR_D * hx + S[i] * hy;
             float py = z.y + SENSOR_D * hy - S[i] * hx;
-            t_us[i] += gray(i, px, py) + 1.5f * gauss();
+            t_us[i] += gray(i, px, py) + 1.5f * gauss() + rock;
         }
     }
     for (int i = 0; i < CLARO_SENSORS; i++) t_us[i] /= n;

@@ -108,16 +108,16 @@ Pedido del profesor (30/11): poner el Zumo en cualquier punto del degradado, apr
 
 **No usa la tabla de calibración ni α** (α solo es confiable hasta ~30° y el gris deriva con la luz). Usa que la fila de sensores está ~4 cm adelante del centro de giro: al girar sobre su eje, los sensores dibujan un círculo de ~8 cm de diámetro y la suma de los 5 tiempos es mínima (más claro) justo cuando el frente apunta hacia lo más claro. Cada paso:
 
-1. **Barrido:** gira a la izquierda 4 s (más de una vuelta) leyendo la suma de los 5 sensores cada ~9 ms (promedio de 4 lecturas, suavizado de 5 muestras). La amplitud (más oscuro − más claro) dice qué tanto cambia el gris alrededor.
+1. **Barrido:** gira a la izquierda por pulsos de 80 ms (36 pulsos, más de una vuelta) y, quieto después de cada pulso, lee la suma de los 5 sensores (8 lecturas). Se lee quieto porque, girando, las orugas mecen el chasis y la suma brinca ±100 µs (primera prueba en el lab, 30/11). La amplitud (más oscuro − más claro) dice qué tanto cambia el gris alrededor.
 2. **¿Ya llegó?** Si la amplitud es menor a 12 µs, el piso es plano: es la zona clara.
-3. **Alinear:** sigue girando hasta volver a pasar por lo más claro, detecta el mínimo y regresa lo que se pasó. No necesita saber cuánto gira el Zumo (con las orugas gira ~0.4 de lo mandado) porque son los sensores los que dicen cuándo parar.
+3. **Alinear:** sigue girando por pulsos hasta volver a lo más claro del barrido y, en cuanto se oscurece, regresa un pulso. No necesita saber cuánto gira el Zumo (con las orugas gira ~0.4 de lo mandado) porque son los sensores los que dicen cuándo parar.
 4. **Avanzar** 1 s (~13 cm) y comparar la suma (quieto, 32 lecturas) contra antes de avanzar. Dos tramos seguidos sin aclararse = llegó.
 
-En la simulación llega de r = 1.25 m a 0.54–0.68 m en 33–42 s, sin importar hacia dónde mire al inicio, aunque gire más lento o distinto a cada lado. Salida serial: `P,paso,amplitud_us,antes_us,despues_us,mejora_us` por paso y `B,paso,t_ms,suma_us` con cada muestra del barrido (sirve para graficar la "senoide" de cada vuelta en el reporte).
+En la simulación (con el chasis meciéndose al moverse) llega de r = 1.25 m a 0.40–0.67 m en 55–88 s, sin importar hacia dónde mire al inicio, aunque gire más lento o distinto a cada lado. Salida serial: `P,paso,amplitud_us,antes_us,despues_us,mejora_us` por paso y `B,paso,pulso,suma_us` con cada lectura del barrido (sirve para graficar la "senoide" de cada vuelta en el reporte).
 
 **Cámara (opcional, como evidencia):** el Zumo no la usa para decidir. Con la GUI o el log de la Pico abiertos se puede registrar la trayectoria del marcador y medir al final la distancia a la esquina blanca.
 
-Limitaciones: el logo blanco de la esquina oscura y la orilla blanca del tapete también son "más claros"; arrancar a más de ~15 cm de ellos. El tiempo de barrido y de avance son constantes de `claro.c` (`SCAN_MS`, `STEP_MS`, `PIVOT_COUNTS`, `FWD_COUNTS`).
+Limitaciones: el logo blanco de la esquina oscura y la orilla blanca del tapete también son "más claros"; arrancar a más de ~15 cm de ellos. El tiempo de barrido y de avance son constantes de `claro.c` (`PULSE_MS`, `SCAN_PULSES`, `STEP_MS`, `PIVOT_COUNTS`, `FWD_COUNTS`).
 
 ## Cómo funciona el seguidor (`follower.c`)
 
