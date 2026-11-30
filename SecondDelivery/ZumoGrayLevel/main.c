@@ -63,9 +63,9 @@ _Static_assert(REFL_COUNT == ALPHA_SENSORS, "5 sensores en los dos módulos");
 // lo que imprime (NAN = sin apoyo de la cámara).
 #define WHITE_X     0.592f
 #define WHITE_Y     -1.209f
-// Esquina oscura, el (1,1) del degradado: comando "k" con el Zumo en la esquina.
-#define DARK_X      NAN
-#define DARK_Y      NAN
+// Esquina oscura, el (1,1) del degradado: comando "k" con el Zumo en la esquina (30/11).
+#define DARK_X      -0.390f
+#define DARK_Y      -0.072f
 #define POSE_WAIT_MS 250    // espera un cuadro nuevo de la cámara (~8 por segundo)
 
 // Tabla con la que arranca: calibración del laboratorio (30/11, diagonal hacia el logo,
