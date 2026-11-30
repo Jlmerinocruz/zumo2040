@@ -199,10 +199,14 @@ static claro_result_t run(const claro_hw_t *hw, bool dark, const claro_corner_t 
 bool claro_gradient(const claro_hw_t *hw, float *beta) {
     float x, y, th;
     float here = level(hw);
-    if (here < 0.0f || !hw->pose || !hw->pose(&x, &y, &th)) return false;
+    if (here < 0.0f) { printf("# gradiente: algun sensor no bajo (sin piso)\n"); return false; }
+    if (!hw->pose || !hw->pose(&x, &y, &th)) { printf("# gradiente: no llega la pose de la camara\n"); return false; }
     float ga = probe(hw, th, here);
-    float gb = probe(hw, th + 1.5707963f, here);
-    if (isnan(ga) || isnan(gb) || !cam_turn_to(hw, th)) return false;
+    float gb = isnan(ga) ? NAN : probe(hw, th + 1.5707963f, here);
+    if (isnan(ga) || isnan(gb) || !cam_turn_to(hw, th)) {
+        printf("# gradiente: se perdio la pose o el piso a medio movimiento (o paro)\n");
+        return false;
+    }
     *beta = atan2f(-gb, -ga);   // en el marco del Zumo: x adelante, y a la izquierda
     printf("G,0,%.1f,%.1f,%.1f,%.0f\n", here, ga, gb, *beta * 57.2958f);
     return true;

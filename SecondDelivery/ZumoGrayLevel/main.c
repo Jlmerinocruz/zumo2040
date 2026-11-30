@@ -323,10 +323,8 @@ static void locate(void) {
     float t[REFL_COUNT], a, r0, beta, x, y, th;
     if (!measure(t)) return;
     bool in_range = alpha_estimate(&cal, t, &a, &r0);
-    if (!claro_gradient(&CLARO_HW, &beta) || !camera_pose(&x, &y, &th)) {
-        printf("# no se pudo medir el gradiente (¿camara?)\n");
-        return;
-    }
+    if (!claro_gradient(&CLARO_HW, &beta)) return;
+    if (!camera_pose(&x, &y, &th)) { printf("# no llega la pose de la camara\n"); return; }
     float sx = x + SENSOR_AHEAD * cosf(th), sy = y + SENSOR_AHEAD * sinf(th);
     float r_cam = hypotf(sx - corner.x, sy - corner.y);
     float b_cam = remainderf(atan2f(corner.y - sy, corner.x - sx) - th, 6.2831853f);
