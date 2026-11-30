@@ -69,20 +69,21 @@ _Static_assert(REFL_COUNT == ALPHA_SENSORS, "5 sensores en los dos módulos");
 #define SENSOR_AHEAD 0.055f  // m, del centro del marcador a la fila de sensores (regla, 30/11)
 #define POSE_WAIT_MS 250    // espera un cuadro nuevo de la cámara (~8 por segundo)
 
-// Tabla con la que arranca: calibración del laboratorio (30/11, 23:25) con el radio que da
-// la cámara (comando "c"), sobre la diagonal y apuntando a la esquina oscura. También se
-// midió en r = 0.151 y 0.374 m, pero ahí el gris ya no crece (S2–S5 leen igual o más
-// oscuro que en 0.632), así que la zona útil es 0.63–1.34 m (ver logs/gris_30nov.txt).
-// Para recalibrar: n, c ... y pegar "t".
+// Tabla con la que arranca: calibración del laboratorio (30/11, 23:39) con el radio que da
+// la cámara en la posición de los sensores (comando "c"), sobre la diagonal y apuntando a
+// la esquina oscura. También se midió en r = 0.229 y 0.558 m, pero ahí el gris ya no
+// crece (S5 baja entre 0.558 y 0.737; S1–S4 leen más oscuro en 0.229 que en 0.558), así
+// que la zona útil es 0.74–1.52 m (ver logs/gris_30nov.txt). Para recalibrar: n, c ... y
+// pegar "t".
 static const alpha_cal_t CAL_DEFAULT = {
     .n = 4,
-    .r = {0.632f, 0.882f, 1.106f, 1.342f},
+    .r = {0.737f, 0.968f, 1.216f, 1.519f},
     .t = {
-        {84.66f, 103.04f, 138.09f, 202.68f},   // S1
-        {54.18f, 69.12f, 91.99f, 149.42f},     // S2
-        {39.54f, 49.52f, 64.66f, 110.75f},     // S3
-        {55.38f, 67.99f, 89.10f, 153.39f},     // S4
-        {73.71f, 89.52f, 118.85f, 190.67f},    // S5
+        {85.41f, 105.68f, 139.27f, 398.97f},   // S1
+        {60.39f, 67.40f, 99.45f, 328.76f},     // S2
+        {43.41f, 46.94f, 72.66f, 240.33f},     // S3
+        {58.08f, 66.35f, 93.28f, 350.77f},     // S4
+        {72.09f, 93.35f, 124.11f, 381.32f},    // S5
     },
 };
 
