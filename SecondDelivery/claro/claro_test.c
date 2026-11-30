@@ -107,10 +107,10 @@ static void run_case(const char *name, float r0, float bearing_deg, float head_d
     z.vl = z.vr = 0.0f;
     z.g_w = g_w;
     z.g_right = g_right;
-    const claro_hw_t hw = {sim_read, sim_motors, sim_now, sim_wait, sim_stop, false};
+    const claro_hw_t hw = {sim_read, sim_motors, sim_now, sim_wait, sim_stop};
     claro_result_t res = claro_run(&hw);
     float r = sqrtf(z.x * z.x + z.y * z.y);
-    bool ok = (res == CLARO_PLANO || res == CLARO_SIN_MEJORA) && r < R_PASS;
+    bool ok = res == CLARO_SIN_MEJORA && r < R_PASS;
     printf("%s  %-40s r %.2f -> %.2f m en %5.1f s  %s\n", ok ? "PASS" : "FAIL", name, r0, r, z.t,
            claro_result_name(res));
     if (ok) n_pass++; else n_fail++;

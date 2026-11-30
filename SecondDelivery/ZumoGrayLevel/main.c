@@ -11,8 +11,8 @@
 // Positivo = el lado derecho (S5) queda más lejos de la esquina blanca. Rango ±90°.
 //
 // Botón B = ir a la zona más clara del degradado solo con los sensores (../claro/claro.h:
-// barre girando, mira hacia lo más claro, avanza y repite hasta que el gris ya no
-// mejora). Con el Zumo en marcha, B otra vez = paro.
+// avanza un tramo; si se aclaró sigue, si no regresa, gira y prueba otra dirección).
+// Con el Zumo en marcha, B otra vez = paro.
 //
 // No usa CAN ni cámara: se maneja desde el monitor serial (escribir el comando y
 // "Send"). Comandos:
@@ -29,8 +29,7 @@
 // Salida en CSV para el reporte:
 //   C,r_m,t1,t2,t3,t4,t5                          (calibración, µs)
 //   M,t1..t5,r0_m,alfa_deg,en_tabla[,r_ref,a_ref,err_r_mm,err_a_deg]
-//   B,paso,t_ms,suma_us                            (barrido de "ir a lo más claro")
-//   P,paso,amplitud_us,antes_us,despues_us,mejora_us
+//   P,paso,accion,aqui_us,alla_us,mejora_us        ("ir a lo más claro")
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -166,7 +165,6 @@ static const claro_hw_t CLARO_HW = {
     .now_ms = claro_now,
     .wait_ms = claro_wait,
     .stop_requested = claro_stop,
-    .print_scan = true,
 };
 
 static void wait_release_b(void) {
