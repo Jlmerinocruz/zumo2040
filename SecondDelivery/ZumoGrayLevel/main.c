@@ -68,18 +68,20 @@ _Static_assert(REFL_COUNT == ALPHA_SENSORS, "5 sensores en los dos módulos");
 #define DARK_Y      -0.072f
 #define POSE_WAIT_MS 250    // espera un cuadro nuevo de la cámara (~8 por segundo)
 
-// Tabla con la que arranca: calibración del laboratorio (30/11, diagonal hacia el logo,
-// α = 0). Abajo de 1 m el degradado deriva ~5 µs, más que su pendiente, así que la zona
-// útil es 1.0–1.3 m (ver logs/gris_30nov.txt). Para recalibrar: n, c R ... y pegar "t".
+// Tabla con la que arranca: calibración del laboratorio (30/11, 23:25) con el radio que da
+// la cámara (comando "c"), sobre la diagonal y apuntando a la esquina oscura. También se
+// midió en r = 0.151 y 0.374 m, pero ahí el gris ya no crece (S2–S5 leen igual o más
+// oscuro que en 0.632), así que la zona útil es 0.63–1.34 m (ver logs/gris_30nov.txt).
+// Para recalibrar: n, c ... y pegar "t".
 static const alpha_cal_t CAL_DEFAULT = {
     .n = 4,
-    .r = {1.000f, 1.100f, 1.200f, 1.300f},
+    .r = {0.632f, 0.882f, 1.106f, 1.342f},
     .t = {
-        {103.46f, 115.39f, 133.78f, 165.52f},   // S1
-        {71.72f, 76.97f, 96.65f, 116.93f},      // S2
-        {52.79f, 56.66f, 68.37f, 85.36f},       // S3
-        {71.16f, 81.55f, 96.12f, 118.08f},      // S4
-        {96.09f, 105.77f, 127.09f, 149.93f},    // S5
+        {84.66f, 103.04f, 138.09f, 202.68f},   // S1
+        {54.18f, 69.12f, 91.99f, 149.42f},     // S2
+        {39.54f, 49.52f, 64.66f, 110.75f},     // S3
+        {55.38f, 67.99f, 89.10f, 153.39f},     // S4
+        {73.71f, 89.52f, 118.85f, 190.67f},    // S5
     },
 };
 

@@ -33,3 +33,13 @@ M,119.05,87.01,64.38,89.28,121.94,1.153,36.7,1,1.200,60.0,-47,-23.3
 M,112.99,87.11,62.97,84.90,116.24,1.131,41.8,1,1.200,90.0,-69,-48.2
 # Nota: S3 se aclara al girar (70 -> 63 us) y r0 baja 8 cm: S3 no se quedó sobre el punto (giro alrededor del centro del Zumo?)
 # Resumen prueba 3: alfa 0/30/45/60/90 -> err +3.8/+10.0/-30.6/-23.3/-48.2 deg (|e| prom 23.2). Luis no quiso repetir con S3 fijo.
+# RECALIBRACIÓN 23:25 con la cámara (comando "c": r = distancia a la esquina blanca medida por la cámara),
+# esquina blanca (0.592,-1.209), oscura (-0.390,-0.072): diagonal 1.50 m. Sobre la diagonal, apuntando a la oscura.
+# Tabla impresa con "t" (r en m; t en us, S1..S5):
+#   r:  0.151   0.374   0.632   0.882   1.106   1.342
+#   S1: 85.09   83.77   84.66  103.04  138.09  202.68
+#   S2: 58.07   58.76   54.18   69.12   91.99  149.42
+#   S3: 41.20   42.30   39.54   49.52   64.66  110.75
+#   S4: 56.93   56.45   55.38   67.99   89.10  153.39
+#   S5: 77.19   79.27   73.71   89.52  118.85  190.67
+# Abajo de 0.63 m el gris no crece (AVISO: S5 no crece entre 0.374 y 0.632): se dejan 0.632-1.342 en CAL_DEFAULT.
