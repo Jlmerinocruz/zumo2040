@@ -3,7 +3,7 @@
 claro_test: claro_test.c claro.c claro.h
 	gcc -O2 -Wall -Wextra -o $@ claro_test.c claro.c -lm
 test: claro_test
-	./claro_test | grep -v '^\(P,\|E,\|#\)'
+	./claro_test | grep -v '^\(P,\|E,\|V,\|#\)'
 clean:
 	rm -f claro_test
 .PHONY: test clean
