@@ -220,4 +220,5 @@ Lo que no modela el simulador: que la cámara deje de ver el marcador por imagen
 - [ ] Guardar en `logs/` los seriales de las vueltas 7 y 8 y sacar el RMS con `analysis/analizar_vueltas.py`.
 - [x] GUI de waypoints en pista (26/11): GOTO, llegada, Alto y el dibujo del Zumo funcionan. Al llegar se queda el parpadeo del LED amarillo (decisión del equipo, 26/11).
 - [x] Obstáculos en pista (26/11): frena bien con `OBST_STOP_LEVEL` 6 (el máximo). Si frena demasiado lejos, bajar la potencia de los LEDs IR.
-- [ ] Radio y α (`ZumoGrayLevel/`): calibrar t_i(r) en el degradado, pegar la tabla en `CAL_DEFAULT` y correr las pruebas de integración 1 y 2 (ver "Radio y α con reflectancia").
+- [x] Radio y α (`ZumoGrayLevel/`), lab 30/11 (`logs/gris_30nov.txt`). Abajo de 1 m el degradado deriva ~5 µs (más que su pendiente) y en la esquina oscura hay un logo blanco, así que se calibró en 1.0–1.3 m (tabla ya en `CAL_DEFAULT`). Radio (α = 0, 8 mediciones): |e| prom 35 mm, RMS 40 mm, máx 69 mm, 7/8 ≤ 50 mm. α en r = 1.20 m: 0/30/45/60/90° → errores +3.8/+10.0/−30.6/−23.3/−48.2° (bien hasta 30°; al girar, S3 se movió ~8 cm porque se giró sobre el centro del Zumo).
+- [x] Función innovadora con tonos, lab 30/11 (`logs/innovadora_30nov_resumen.txt`): 4/4 viajes (2 con ruido de 0 dB y 2 con −5 dB), 2 con giro de 180°; error al llegar prom 10.5 mm, máx 20 mm.

@@ -38,17 +38,18 @@ _Static_assert(REFL_COUNT == ALPHA_SENSORS, "5 sensores en los dos módulos");
 #define R_SAME_M    0.005f  // dos calibraciones a menos de esto son el mismo radio
 #define DEG         57.2957795f
 
-// Tabla con la que arranca. Hoy: medianas de ZumoReflectanceStage1/mediciones.md
-// (solo 3 radios, con la lectura de 1 µs). Reemplazar por la salida del comando "t".
+// Tabla con la que arranca: calibración del laboratorio (30/11, diagonal hacia el logo,
+// α = 0). Abajo de 1 m el degradado deriva ~5 µs, más que su pendiente, así que la zona
+// útil es 1.0–1.3 m (ver logs/gris_30nov.txt). Para recalibrar: n, c R ... y pegar "t".
 static const alpha_cal_t CAL_DEFAULT = {
-    .n = 3,
-    .r = {0.07f, 1.00f, 2.05f},
+    .n = 4,
+    .r = {1.000f, 1.100f, 1.200f, 1.300f},
     .t = {
-        {70.0f, 88.5f, 464.0f},   // S1
-        {52.0f, 68.0f, 384.0f},   // S2
-        {39.0f, 49.5f, 242.0f},   // S3
-        {53.0f, 67.0f, 293.0f},   // S4
-        {76.0f, 101.0f, 397.0f},  // S5
+        {103.46f, 115.39f, 133.78f, 165.52f},   // S1
+        {71.72f, 76.97f, 96.65f, 116.93f},      // S2
+        {52.79f, 56.66f, 68.37f, 85.36f},       // S3
+        {71.16f, 81.55f, 96.12f, 118.08f},      // S4
+        {96.09f, 105.77f, 127.09f, 149.93f},    // S5
     },
 };
 
