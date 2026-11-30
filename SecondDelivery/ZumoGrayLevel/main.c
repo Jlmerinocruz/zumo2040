@@ -10,8 +10,12 @@
 // la esquina negra (o hacia la blanca: la fila no tiene frente, α ≡ α + 180°).
 // Positivo = el lado derecho (S5) queda más lejos de la esquina blanca. Rango ±90°.
 //
-// No usa CAN, motores ni cámara: se maneja desde el monitor serial (escribir el
-// comando y "Send"). Comandos:
+// Botón B = ir a la zona más clara del degradado solo con los sensores (../claro/claro.h:
+// barre girando, mira hacia lo más claro, avanza y repite hasta que el gris ya no
+// mejora). Con el Zumo en marcha, B otra vez = paro.
+//
+// No usa CAN ni cámara: se maneja desde el monitor serial (escribir el comando y
+// "Send"). Comandos:
 //   n          nueva calibración (borra la tabla y las estadísticas)
 //   x          borra solo las estadísticas (entre la prueba de radio y la de α)
 //   c R        calibra en el radio R (m) con α = 0: guarda los 5 tiempos
@@ -19,17 +23,21 @@
 //   m          mide r0 y α
 //   m R A      mide y compara contra la referencia: radio R (m) y α = A (grados)
 //   s          resumen de errores de las mediciones con referencia
+//   g          ir a lo más claro (igual que el botón B)
 // Botón A = "m" sin referencia (prende el LED amarillo mientras lee).
 //
 // Salida en CSV para el reporte:
 //   C,r_m,t1,t2,t3,t4,t5                          (calibración, µs)
 //   M,t1..t5,r0_m,alfa_deg,en_tabla[,r_ref,a_ref,err_r_mm,err_a_deg]
+//   B,paso,t_ms,suma_us                            (barrido de "ir a lo más claro")
+//   P,paso,amplitud_us,antes_us,despues_us,mejora_us
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include "pico/stdlib.h"
 #include <pololu_zumo_2040_robot.h>
 #include "alpha.h"
+#include "claro.h"
 #include "reflectance.h"
 
 _Static_assert(REFL_COUNT == ALPHA_SENSORS, "5 sensores en los dos módulos");
@@ -146,10 +154,40 @@ static void print_stats(void) {
            st.sum_a / st.n, sqrtf(st.sq_a / st.n), st.max_a);
 }
 
+// Funciones del Zumo para claro.c.
+static bool claro_read(float t_us[CLARO_SENSORS], int n) { return refl_read_avg(t_us, n) == 0; }
+static uint32_t claro_now(void) { return to_ms_since_boot(get_absolute_time()); }
+static void claro_wait(uint32_t ms) { sleep_ms(ms); }
+static bool claro_stop(void) { return button_b_is_pressed(); }
+
+static const claro_hw_t CLARO_HW = {
+    .read = claro_read,
+    .motors = motors_set_speeds,
+    .now_ms = claro_now,
+    .wait_ms = claro_wait,
+    .stop_requested = claro_stop,
+    .print_scan = true,
+};
+
+static void wait_release_b(void) {
+    while (button_b_is_pressed()) sleep_ms(10);
+    sleep_ms(50);
+}
+
+// Ir a lo más claro: 1 s para quitar la mano, LED amarillo prendido mientras se mueve.
+static void run_claro(void) {
+    printf("# ir a lo mas claro en 1 s (boton B = paro)\n");
+    yellow_led(1);
+    sleep_ms(1000);
+    claro_run(&CLARO_HW);
+    yellow_led(0);
+    wait_release_b();
+}
+
 static void help(void) {
     printf("Comandos: n (nueva calibracion) | c R (calibrar en R m, alfa 0) | t (tabla) |\n"
-           "          m [R A] (medir; con referencia R m y A deg) | s (resumen) | x (borrar resumen).\n"
-           "          Boton A = m\n");
+           "          m [R A] (medir; con referencia R m y A deg) | s (resumen) | x (borrar resumen) |\n"
+           "          g (ir a lo mas claro). Boton A = m, boton B = g (y paro)\n");
 }
 
 static void run_command(char *line) {
@@ -164,6 +202,7 @@ static void run_command(char *line) {
     case 't': cal_print(); break;
     case 'm': run_measure(k == 2, r, a); break;
     case 's': print_stats(); break;
+    case 'g': run_claro(); break;
     case 'x': memset(&st, 0, sizeof st); printf("# estadisticas borradas\n"); break;
     default: help();
     }
@@ -172,6 +211,7 @@ static void run_command(char *line) {
 int main(void) {
     stdio_init_all();
     refl_init();
+    motors_init();   // después de refl_init: GP14/GP15 pasan de salida en bajo a PWM
     cal = CAL_DEFAULT;
     while (!stdio_usb_connected()) sleep_ms(50);
     sleep_ms(500);
@@ -193,6 +233,10 @@ int main(void) {
             yellow_led(1);
             run_measure(false, 0.0f, 0.0f);
             yellow_led(0);
+        }
+        if (button_b_is_pressed()) {
+            wait_release_b();
+            run_claro();
         }
         sleep_ms(5);
     }

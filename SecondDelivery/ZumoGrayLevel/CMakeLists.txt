@@ -31,10 +31,10 @@ project(ZumoGrayLevel C CXX ASM)
 # Initialise the Raspberry Pi Pico SDK
 pico_sdk_init()
 
-# alpha.c es el mismo que prueba la PC (../alpha, make test).
-add_executable(ZumoGrayLevel main.c reflectance.c ../alpha/alpha.c)
+# alpha.c y claro.c son los mismos que prueba la PC (../alpha y ../claro, make test).
+add_executable(ZumoGrayLevel main.c reflectance.c ../alpha/alpha.c ../claro/claro.c)
 
-# Librería de Pololu (botón A y LED amarillo)
+# Librería de Pololu (botones, LED amarillo y motores)
 add_subdirectory(../../zumo-2040-robot/c/pololu_zumo_2040_robot pololu_zumo_2040_robot)
 
 pico_set_program_name(ZumoGrayLevel "ZumoGrayLevel")
@@ -50,6 +50,7 @@ target_link_libraries(ZumoGrayLevel
 target_include_directories(ZumoGrayLevel PRIVATE
         ${CMAKE_CURRENT_LIST_DIR}
         ${CMAKE_CURRENT_LIST_DIR}/../alpha
+        ${CMAKE_CURRENT_LIST_DIR}/../claro
 )
 target_compile_options(ZumoGrayLevel PRIVATE -Wall -Wextra)
 pico_add_extra_outputs(ZumoGrayLevel)

@@ -12,8 +12,9 @@ Reto: el Zumo 2040 da una vuelta completa a la pista en serpentina siguiendo 14 
 | `gui/` | Función innovadora: GUI para mandar al Zumo a cualquiera de los 14 waypoints | PC (Python) |
 | `dsp/` | Micrófono (Sistema 2 / módulo DSP): FIR multibanda, banco IIR, Goertzel y validación de tonos; banco de pruebas con AWGN + NoiseX-92. Ver `dsp/README.md` | Pico 2 W y PC |
 | `analysis/` | Mapa de waypoints, gráfica de ruta deseada vs medida y análisis por tramo de los logs | PC (Python) |
-| `ZumoGrayLevel/` | Radio y α con los sensores de reflectancia (pruebas de integración 1 y 2): calibración y medición desde el monitor serial | Zumo 2040 |
+| `ZumoGrayLevel/` | Radio y α con los sensores de reflectancia (pruebas de integración 1 y 2): calibración y medición desde el monitor serial; botón B = ir a la zona más clara | Zumo 2040 |
 | `alpha/` | Método para r y α (`alpha.c`, el mismo que usa `ZumoGrayLevel/`) y su prueba unitaria (`make test`) | PC y Zumo 2040 |
+| `claro/` | Ir a la zona más clara del degradado (`claro.c`, botón B de `ZumoGrayLevel/`) y su prueba en PC (`make test`) | PC y Zumo 2040 |
 | `docs/diagramas.md` | Diagramas de contexto, despliegue y actividades; requisitos; justificación de waypoints | — |
 
 ## Prueba desde cero (con la PCB)
@@ -87,7 +88,7 @@ Pruebas de integración 1 (radio) y 2 (α) de la entrega final. En el degradado 
 - **α** = ángulo entre la fila de sensores y la tangente al arco. 0° = el Zumo apunta hacia la esquina negra (o hacia la blanca: la fila no tiene frente, así que α ≡ α + 180°). **Positivo = girado a la izquierda** (antihorario visto desde arriba): el lado de S5 queda más lejos de la esquina blanca. Rango ±90°.
 - **Lectura más fina que Stage1:** el tiempo de descarga se mide con el SysTick a la frecuencia del CPU (no con el timer de 1 µs) y cada medición es el promedio recortado de 32 lecturas (~0.1 s). Hacía falta: entre r = 0.07 y 1.00 m, S3 solo cambia de 39 a 49 µs (~1 µs cada 9 cm), así que con 1 µs de resolución el radio salía a ±9 cm y α a decenas de grados (en Stage1, cuatro puntos con α = 0 en r = 1 m daban 32°, 90°, −48° y 24°).
 - **Dónde funciona bien:** en la simulación (`alpha/make test`), con ruido de 1.5 µs y la tabla de 3 radios de Stage1, α sale con sesgo ≤ 2° y desviación ≤ 10° a partir de r ≈ 1.3 m; antes de 1.0 m la desviación pasa de 30°, porque ahí el gris casi no cambia. Con la tabla real de más radios y la lectura fina debería mejorar; eso es lo que mide la prueba.
-- No usa CAN, motores ni cámara. Es un firmware aparte: después hay que volver a cargar `ZumoWaypointFollower/`.
+- No usa CAN ni cámara. Es un firmware aparte: después hay que volver a cargar `ZumoWaypointFollower/`. Los motores solo se usan en "ir a lo más claro" (abajo).
 
 ### Guía de laboratorio
 
@@ -100,6 +101,23 @@ Mismas condiciones en la calibración y en la prueba: pilas puestas, switch en O
 5. Botón **A** = medir sin referencia (útil sin teclado; el LED amarillo prende mientras lee).
 
 Criterio propuesto (ajustar con los datos reales antes de reportarlo): radio con |error| ≤ 50 mm y α con |error| ≤ 10° para r ≥ 1.3 m.
+
+## Ir a la zona más clara (`claro/`, botón B de `ZumoGrayLevel/`)
+
+Pedido del profesor (30/11): poner el Zumo en cualquier punto del degradado, apretar un botón y que llegue solo a la zona más clara usando los sensores de reflectancia. Está en el mismo firmware `ZumoGrayLevel/`: **botón B** (o el comando `g`) arranca y, en marcha, **B otra vez = paro**. El método está en `claro/claro.c` y su prueba en PC en `claro/` (`make test`: 8 casos con un Zumo y el degradado del 30/11 simulados).
+
+**No usa la tabla de calibración ni α** (α solo es confiable hasta ~30° y el gris deriva con la luz). Usa que la fila de sensores está ~4 cm adelante del centro de giro: al girar sobre su eje, los sensores dibujan un círculo de ~8 cm de diámetro y la suma de los 5 tiempos es mínima (más claro) justo cuando el frente apunta hacia lo más claro. Cada paso:
+
+1. **Barrido:** gira a la izquierda 4 s (más de una vuelta) leyendo la suma de los 5 sensores cada ~9 ms (promedio de 4 lecturas, suavizado de 5 muestras). La amplitud (más oscuro − más claro) dice qué tanto cambia el gris alrededor.
+2. **¿Ya llegó?** Si la amplitud es menor a 12 µs, el piso es plano: es la zona clara.
+3. **Alinear:** sigue girando hasta volver a pasar por lo más claro, detecta el mínimo y regresa lo que se pasó. No necesita saber cuánto gira el Zumo (con las orugas gira ~0.4 de lo mandado) porque son los sensores los que dicen cuándo parar.
+4. **Avanzar** 1 s (~13 cm) y comparar la suma (quieto, 32 lecturas) contra antes de avanzar. Dos tramos seguidos sin aclararse = llegó.
+
+En la simulación llega de r = 1.25 m a 0.54–0.68 m en 33–42 s, sin importar hacia dónde mire al inicio, aunque gire más lento o distinto a cada lado. Salida serial: `P,paso,amplitud_us,antes_us,despues_us,mejora_us` por paso y `B,paso,t_ms,suma_us` con cada muestra del barrido (sirve para graficar la "senoide" de cada vuelta en el reporte).
+
+**Cámara (opcional, como evidencia):** el Zumo no la usa para decidir. Con la GUI o el log de la Pico abiertos se puede registrar la trayectoria del marcador y medir al final la distancia a la esquina blanca.
+
+Limitaciones: el logo blanco de la esquina oscura y la orilla blanca del tapete también son "más claros"; arrancar a más de ~15 cm de ellos. El tiempo de barrido y de avance son constantes de `claro.c` (`SCAN_MS`, `STEP_MS`, `PIVOT_COUNTS`, `FWD_COUNTS`).
 
 ## Cómo funciona el seguidor (`follower.c`)
 
