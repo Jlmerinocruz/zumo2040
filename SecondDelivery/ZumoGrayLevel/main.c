@@ -66,6 +66,7 @@ _Static_assert(REFL_COUNT == ALPHA_SENSORS, "5 sensores en los dos módulos");
 // Esquina oscura, el (1,1) del degradado: comando "k" con el Zumo en la esquina (30/11).
 #define DARK_X      -0.390f
 #define DARK_Y      -0.072f
+#define SENSOR_AHEAD 0.055f  // m, del centro del marcador a la fila de sensores (regla, 30/11)
 #define POSE_WAIT_MS 250    // espera un cuadro nuevo de la cámara (~8 por segundo)
 
 // Tabla con la que arranca: calibración del laboratorio (30/11, 23:25) con el radio que da
@@ -115,7 +116,9 @@ static bool camera_pose(float *x, float *y, float *theta) {
     return true;
 }
 
-// Referencia de la cámara para el degradado: radio r (m) a la esquina blanca, α real
+// Referencia de la cámara para el degradado, en la posición de S3 (SENSOR_AHEAD adelante
+// del marcador: si no, al girar el Zumo los sensores se mueven y la cámara no lo ve):
+// radio r (m) a la esquina blanca, α real
 // (grados, misma convención que alpha.h) y, si se conoce la esquina oscura, coordenadas
 // normalizadas u, v (esquina blanca = (0,0), oscura = (1,1); se supone el degradado
 // cuadrado: los lados forman ±45° con la diagonal).
@@ -134,7 +137,7 @@ static float alpha_diff(float a, float b) {
 static bool camera_ref(gray_ref_t *g) {
     float x, y, th;
     if (isnan(corner.x) || !camera_pose(&x, &y, &th)) return false;
-    float dx = x - corner.x, dy = y - corner.y;
+    float dx = x + SENSOR_AHEAD * cosf(th) - corner.x, dy = y + SENSOR_AHEAD * sinf(th) - corner.y;
     g->r = sqrtf(dx * dx + dy * dy);
     g->a = alpha_diff((th - atan2f(dy, dx)) * DEG, 0.0f);
     g->has_uv = !isnan(dark_corner.x);
