@@ -14,22 +14,26 @@
 // con los sensores (../claro/claro.h: avanza un tramo; si mejoró sigue, si no regresa,
 // gira y prueba otra dirección). Con el Zumo en marcha, B otra vez = paro.
 //
-// Cámara (opcional, solo para "ir a lo más oscuro"): recibe LP_POSE (0x100) de la Pico 2 W
-// por CAN, como ZumoWaypointFollower. Si arranca cerca de la esquina blanca, donde el
-// gris es plano, primero se aleja de ella con la pose; luego deciden los sensores.
+// Cámara (opcional): recibe LP_POSE (0x100) de la Pico 2 W por CAN, como
+// ZumoWaypointFollower. Con las esquinas blanca (0,0) y oscura (1,1) guardadas da la
+// referencia real de r y α para calibrar y medir sin cinta ni transportador, y en "ir a
+// lo más oscuro" lo saca de la zona plana junto a la esquina blanca.
 //
 // Se maneja desde el monitor serial (escribir el comando y "Send"). Comandos:
 //   n          nueva calibración (borra la tabla y las estadísticas)
 //   x          borra solo las estadísticas (entre la prueba de radio y la de α)
 //   c R        calibra en el radio R (m) con α = 0: guarda los 5 tiempos
+//   c          igual, con el radio que da la cámara (distancia a la esquina blanca)
 //   t          imprime la tabla como código C para pegarla en CAL_DEFAULT
 //   m          mide r0 y α
 //   m R A      mide y compara contra la referencia: radio R (m) y α = A (grados)
+//              (sin R A, si hay cámara y esquina blanca, la referencia la da la cámara)
 //   s          resumen de errores de las mediciones con referencia
 //   g          ir a lo más claro
 //   o          ir a lo más oscuro
 //   p          imprime la pose de la cámara
-//   w          guarda la pose actual como esquina blanca (poner el Zumo en la esquina)
+//   w          guarda la pose actual como esquina blanca, el (0,0) del degradado
+//   k          guarda la pose actual como esquina oscura, el (1,1)
 // Botón A = "m" sin referencia (prende el LED amarillo mientras lee).
 //
 // Salida en CSV para el reporte:
@@ -59,6 +63,9 @@ _Static_assert(REFL_COUNT == ALPHA_SENSORS, "5 sensores en los dos módulos");
 // lo que imprime (NAN = sin apoyo de la cámara).
 #define WHITE_X     0.592f
 #define WHITE_Y     -1.209f
+// Esquina oscura, el (1,1) del degradado: comando "k" con el Zumo en la esquina.
+#define DARK_X      NAN
+#define DARK_Y      NAN
 #define POSE_WAIT_MS 250    // espera un cuadro nuevo de la cámara (~8 por segundo)
 
 // Tabla con la que arranca: calibración del laboratorio (30/11, diagonal hacia el logo,
@@ -84,6 +91,70 @@ static struct {
     float sum_r, sum_a, sq_r, sq_a, max_r, max_a;   // mm y grados, en valor absoluto
 } st;
 
+static bool can_ok;
+static claro_corner_t corner = {WHITE_X, WHITE_Y};      // (0,0) del degradado
+static claro_corner_t dark_corner = {DARK_X, DARK_Y};   // (1,1) del degradado
+
+// Pose de la cámara: vacía lo que el MCP2515 tenga guardado (puede ser viejo: solo
+// guarda 2 mensajes), espera un cuadro nuevo y se queda con la última pose que llegó.
+static bool camera_pose(float *x, float *y, float *theta) {
+    if (!can_ok) return false;
+    can_frame_t f;
+    pose_t p;
+    bool got = false;
+    while (mcp2515_read_message(&f)) {}
+    sleep_ms(POSE_WAIT_MS);
+    while (mcp2515_read_message(&f))
+        if (lp_decode(&f, &p)) got = true;
+    if (!got) return false;
+    *x = p.x;
+    *y = p.y;
+    *theta = p.theta;
+    return true;
+}
+
+// Referencia de la cámara para el degradado: radio r (m) a la esquina blanca, α real
+// (grados, misma convención que alpha.h) y, si se conoce la esquina oscura, coordenadas
+// normalizadas u, v (esquina blanca = (0,0), oscura = (1,1); se supone el degradado
+// cuadrado: los lados forman ±45° con la diagonal).
+typedef struct {
+    float r, a, u, v, side;   // side = lado del degradado (m)
+    bool has_uv;
+} gray_ref_t;
+
+// Diferencia de ángulos con α ≡ α + 180°, en [−90°, 90°).
+static float alpha_diff(float a, float b) {
+    float d = fmodf(a - b + 90.0f, 180.0f);
+    if (d < 0) d += 180.0f;
+    return d - 90.0f;
+}
+
+static bool camera_ref(gray_ref_t *g) {
+    float x, y, th;
+    if (isnan(corner.x) || !camera_pose(&x, &y, &th)) return false;
+    float dx = x - corner.x, dy = y - corner.y;
+    g->r = sqrtf(dx * dx + dy * dy);
+    g->a = alpha_diff((th - atan2f(dy, dx)) * DEG, 0.0f);
+    g->has_uv = !isnan(dark_corner.x);
+    if (g->has_uv) {
+        float Dx = dark_corner.x - corner.x, Dy = dark_corner.y - corner.y;
+        float side2 = 0.5f * (Dx * Dx + Dy * Dy);   // lado² del cuadrado
+        // Ejes de los lados: la diagonal girada −45° y +45° (escalada por 1/√2).
+        float ux = 0.5f * (Dx + Dy), uy = 0.5f * (Dy - Dx);
+        float vx = 0.5f * (Dx - Dy), vy = 0.5f * (Dx + Dy);
+        g->u = (dx * ux + dy * uy) / side2;
+        g->v = (dx * vx + dy * vy) / side2;
+        g->side = sqrtf(side2);
+    }
+    return true;
+}
+
+static void print_ref(const gray_ref_t *g) {
+    printf("# camara: r=%.3f m, alfa=%.1f deg", g->r, g->a);
+    if (g->has_uv) printf(" | normalizado: u=%.2f v=%.2f r=%.2f (oscura = 1.41)", g->u, g->v, g->r / g->side);
+    printf("\n");
+}
+
 static bool measure(float t[REFL_COUNT]) {
     uint32_t to = refl_read_avg(t, N_READS);
     if (to) {
@@ -105,6 +176,13 @@ static void cal_check(void) {
 // Guarda la lectura en el radio r, en orden; si ya había uno igual, lo reemplaza.
 static void cal_add(float r) {
     float t[REFL_COUNT];
+    if (r <= 0.0f) {                     // "c" sin número: el radio lo da la cámara
+        gray_ref_t g;
+        if (!camera_ref(&g)) { printf("# sin pose de la camara o sin esquina blanca (w): usa c R\n"); return; }
+        print_ref(&g);
+        if (fabsf(g.a) > 10.0f) printf("# AVISO: alfa = %.0f deg; para calibrar debe apuntar a la esquina oscura\n", g.a);
+        r = g.r;
+    }
     if (!measure(t)) return;
     int k = 0;
     while (k < cal.n && cal.r[k] < r - R_SAME_M) k++;
@@ -135,15 +213,15 @@ static void cal_print(void) {
     printf("    },\n};\n");
 }
 
-// Diferencia de ángulos con α ≡ α + 180°, en [−90°, 90°).
-static float alpha_diff(float a, float b) {
-    float d = fmodf(a - b + 90.0f, 180.0f);
-    if (d < 0) d += 180.0f;
-    return d - 90.0f;
-}
-
 static void run_measure(bool has_ref, float r_ref, float a_ref) {
     if (cal.n < 2) { printf("# primero calibra al menos 2 radios (c R)\n"); return; }
+    gray_ref_t g;
+    bool cam = !has_ref && camera_ref(&g);
+    if (cam) {                           // sin referencia a mano: la da la cámara
+        has_ref = true;
+        r_ref = g.r;
+        a_ref = g.a;
+    }
     float t[REFL_COUNT];
     if (!measure(t)) return;
     float a, r0;
@@ -157,8 +235,12 @@ static void run_measure(bool has_ref, float r_ref, float a_ref) {
         st.sum_r += fabsf(er); st.sq_r += er * er; st.max_r = fmaxf(st.max_r, fabsf(er));
         st.sum_a += fabsf(ea); st.sq_a += ea * ea; st.max_a = fmaxf(st.max_a, fabsf(ea));
     }
-    printf("\n# r0 = %.3f m, alfa = %.1f deg%s\n", r0, a,
+    printf("\n# sensores: r0 = %.3f m, alfa = %.1f deg%s\n", r0, a,
            in_range ? "" : " (FUERA DE LA TABLA: no confiable)");
+    if (cam) {
+        print_ref(&g);
+        if (g.has_uv) printf("# sensores normalizado: r=%.2f\n", r0 / g.side);
+    }
 }
 
 static void print_stats(void) {
@@ -169,28 +251,8 @@ static void print_stats(void) {
            st.sum_a / st.n, sqrtf(st.sq_a / st.n), st.max_a);
 }
 
-static bool can_ok;
-static claro_corner_t corner = {WHITE_X, WHITE_Y};
-
-// Pose de la cámara: vacía lo que el MCP2515 tenga guardado (puede ser viejo: solo
-// guarda 2 mensajes), espera un cuadro nuevo y se queda con la última pose que llegó.
-static bool camera_pose(float *x, float *y, float *theta) {
-    if (!can_ok) return false;
-    can_frame_t f;
-    pose_t p;
-    bool got = false;
-    while (mcp2515_read_message(&f)) {}
-    sleep_ms(POSE_WAIT_MS);
-    while (mcp2515_read_message(&f))
-        if (lp_decode(&f, &p)) got = true;
-    if (!got) return false;
-    *x = p.x;
-    *y = p.y;
-    *theta = p.theta;
-    return true;
-}
-
-static void print_pose(bool save_corner) {
+// p = imprime la pose; w / k = la guarda como esquina blanca (0,0) / oscura (1,1).
+static void print_pose(char cmd) {
     float x, y, th;
     if (!camera_pose(&x, &y, &th)) {
         printf("# sin pose de la camara (%s)\n", can_ok ? "¿Pico y camara prendidas? ¿marcador visible?"
@@ -198,11 +260,16 @@ static void print_pose(bool save_corner) {
         return;
     }
     printf("# pose: x=%.3f y=%.3f theta=%.1f deg\n", x, y, th * DEG);
-    if (save_corner) {
-        corner = (claro_corner_t){x, y};
-        printf("# esquina blanca guardada. Para no repetirlo, en main.c:\n"
-               "#define WHITE_X     %.3ff\n#define WHITE_Y     %.3ff\n", x, y);
+    if (cmd == 'w' || cmd == 'k') {
+        bool white = cmd == 'w';
+        *(white ? &corner : &dark_corner) = (claro_corner_t){x, y};
+        printf("# esquina %s guardada. Para no repetirlo, en main.c:\n"
+               "#define %s_X     %.3ff\n#define %s_Y     %.3ff\n", white ? "blanca" : "oscura",
+               white ? "WHITE" : "DARK", x, white ? "WHITE" : "DARK", y);
+        return;
     }
+    gray_ref_t g;
+    if (camera_ref(&g)) print_ref(&g);
 }
 
 // Funciones del Zumo para claro.c.
@@ -237,10 +304,10 @@ static void run_claro(bool dark) {
 }
 
 static void help(void) {
-    printf("Comandos: n (nueva calibracion) | c R (calibrar en R m, alfa 0) | t (tabla) |\n"
-           "          m [R A] (medir; con referencia R m y A deg) | s (resumen) | x (borrar resumen) |\n"
-           "          g (ir a lo mas claro) | o (ir a lo mas oscuro) | p (pose camara) |\n"
-           "          w (guardar esquina blanca).\n"
+    printf("Comandos: n (nueva calibracion) | c [R] (calibrar en R m o con la camara, alfa 0) |\n"
+           "          t (tabla) | m [R A] (medir; referencia R m y A deg o la camara) |\n"
+           "          s (resumen) | x (borrar resumen) | g / o (ir a lo mas claro / oscuro) |\n"
+           "          p (pose camara) | w / k (guardar esquina blanca (0,0) / oscura (1,1)).\n"
            "          Boton A = m, boton B = %s (y paro)\n", B_A_LO_OSCURO ? "o" : "g");
 }
 
@@ -249,17 +316,13 @@ static void run_command(char *line) {
     int k = sscanf(line + 1, "%f %f", &r, &a);
     switch (line[0]) {
     case 'n': cal.n = 0; memset(&st, 0, sizeof st); printf("# tabla y estadisticas borradas\n"); break;
-    case 'c':
-        if (k >= 1 && r > 0.0f) cal_add(r);
-        else printf("# uso: c R   (R en metros, por ejemplo c 1.25)\n");
-        break;
+    case 'c': cal_add(k >= 1 ? r : 0.0f); break;
     case 't': cal_print(); break;
     case 'm': run_measure(k == 2, r, a); break;
     case 's': print_stats(); break;
     case 'g': run_claro(false); break;
     case 'o': run_claro(true); break;
-    case 'p': print_pose(false); break;
-    case 'w': print_pose(true); break;
+    case 'p': case 'w': case 'k': print_pose(line[0]); break;
     case 'x': memset(&st, 0, sizeof st); printf("# estadisticas borradas\n"); break;
     default: help();
     }
@@ -279,8 +342,10 @@ int main(void) {
     for (int i = 0; i < 60 && !stdio_usb_connected(); i++) sleep_ms(50);
     sleep_ms(500);
     printf("\n--- Zumo: radio y alfa con reflectancia (%d lecturas por medicion) ---\n", N_READS);
-    printf("# CAN %s | esquina blanca: %s\n", can_ok ? "OK" : "SIN RESPUESTA (switch en ON?)",
-           isnan(corner.x) ? "no guardada (comando w)" : "guardada");
+    printf("# CAN %s | esquina blanca: %s | esquina oscura: %s\n",
+           can_ok ? "OK" : "SIN RESPUESTA (switch en ON?)",
+           isnan(corner.x) ? "no guardada (comando w)" : "guardada",
+           isnan(dark_corner.x) ? "no guardada (comando k)" : "guardada");
     cal_check();
     help();
 
