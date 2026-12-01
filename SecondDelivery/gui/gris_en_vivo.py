@@ -53,6 +53,7 @@ class App:
         self.gray, self.gray_time = None, 0.0     # (r_m o None, suma_us, en_tabla)
         self.beta, self.beta_time = None, 0.0     # rad, último β medido con "l"
         self.white, self.dark = white, dark
+        self.cam_packets, self.cam_error = 0, ""   # diagnóstico si no llega la pose
         wx, wy = white
         dx, dy = dark[0] - wx, dark[1] - wy
         self.side = math.hypot(dx, dy) / math.sqrt(2)
@@ -142,7 +143,11 @@ class App:
     def rx_camera(self, server_ip):
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind(("", CAMERA_PORT))
+        try:
+            sock.bind(("", CAMERA_PORT))
+        except OSError as e:
+            self.cam_error = f"no se pudo abrir el puerto {CAMERA_PORT}: {e}"
+            return
         sock.settimeout(0.5)
         next_sub = 0.0
         while True:
@@ -156,6 +161,7 @@ class App:
                 data, _ = sock.recvfrom(2048)
             except socket.timeout:
                 continue
+            self.cam_packets += 1
             pose = parse_pose(data)
             if pose:
                 self.events.put(("pose", pose))
@@ -179,8 +185,11 @@ class App:
         c = self.canvas
         c.delete("vivo")
         if not self.pose or now - self.pose_time > POSE_TIMEOUT_S:
-            self.where.configure(text="Sin pose de la cámara (¿marcador 4 visible?)")
-            self.info.configure(text="")
+            self.where.configure(text="Sin pose de la cámara", fg=TEXT)
+            self.info.configure(text=self.cam_error or
+                                f"paquetes de la cámara: {self.cam_packets}\n"
+                                + ("(llegan, pero sin el marcador 4)" if self.cam_packets
+                                   else "(no llega nada: WiFi del lab, firewall\no la otra GUI abierta)"))
             return
         x, y, ang = self.pose
         th = math.radians(ang)
