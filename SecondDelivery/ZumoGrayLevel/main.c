@@ -76,6 +76,7 @@ _Static_assert(REFL_COUNT == ALPHA_SENSORS, "5 sensores en los dos módulos");
 #define DARK_Y      -0.072f
 #define SENSOR_AHEAD 0.055f  // m, del centro del marcador a la fila de sensores (regla, 30/11)
 #define POSE_WAIT_MS 250    // espera un cuadro nuevo de la cámara (~8 por segundo)
+#define POSE_MAX_MS 1500    // por el USB: si no llegó ninguno, espera hasta esto (huecos del WiFi)
 #define LIVE_MS     200     // con "v": cada cuánto imprime la línea D (GUI en vivo)
 
 // Tabla con la que arranca: calibración del laboratorio (30/11, 23:39) con el radio que da
@@ -145,8 +146,9 @@ static void poll_usb_pose(void) {
     while (read_line()) parse_usb_pose(line);
 }
 
-// Pose de la cámara: espera un cuadro nuevo (POSE_WAIT_MS) y se queda con la última pose que
-// llegó, por el USB (GUI) o por CAN (Pico). Antes vacía lo que el MCP2515 tenga guardado
+// Pose de la cámara: espera un cuadro nuevo (POSE_WAIT_MS; si la GUI manda poses por el USB y
+// todavía no llega una nueva, hasta POSE_MAX_MS) y se queda con la última pose que llegó, por
+// el USB (GUI) o por CAN (Pico). Antes vacía lo que el MCP2515 tenga guardado
 // (puede ser viejo: solo guarda 2 mensajes).
 static bool camera_pose(float *x, float *y, float *theta) {
     can_frame_t f;
@@ -154,7 +156,9 @@ static bool camera_pose(float *x, float *y, float *theta) {
     bool got = false;
     uint32_t t0 = to_ms_since_boot(get_absolute_time());
     while (can_ok && mcp2515_read_message(&f)) {}
-    while (to_ms_since_boot(get_absolute_time()) - t0 < POSE_WAIT_MS) {
+    for (uint32_t dt = 0; dt < POSE_MAX_MS; dt = to_ms_since_boot(get_absolute_time()) - t0) {
+        bool fresh = usb_pose.ok && usb_pose.t_ms - t0 <= dt;
+        if (dt >= POSE_WAIT_MS && (fresh || !usb_pose.ok)) break;
         poll_usb_pose();
         sleep_ms(5);
     }
@@ -166,7 +170,7 @@ static bool camera_pose(float *x, float *y, float *theta) {
         *theta = p.theta;
         return true;
     }
-    if (!usb_pose.ok || usb_pose.t_ms - t0 > POSE_WAIT_MS) return false;   // sin pose nueva
+    if (!usb_pose.ok || usb_pose.t_ms - t0 > POSE_MAX_MS) return false;   // sin pose nueva
     *x = usb_pose.x;
     *y = usb_pose.y;
     *theta = usb_pose.th;
