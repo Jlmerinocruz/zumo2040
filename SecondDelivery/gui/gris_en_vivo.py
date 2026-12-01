@@ -6,6 +6,9 @@ PicoLPBridge para la pose de la cámara):
     pip install pyserial          (una sola vez)
     python gui/gris_en_vivo.py --puerto COM6
 
+La GUI también le pasa al Zumo la pose de la cámara por el USB (líneas "P x y ang"), así que
+para medir el ángulo no hace falta que la Pico le llegue por CAN.
+
 El degradado es radial: el gris solo depende de la distancia r a la esquina blanca. La GUI
 abre el serial del Zumo y le manda "v": el Zumo imprime cada 200 ms la línea D con el radio
 que dan sus sensores con la tabla de calibración. El botón "Medir ángulo" manda "l": el Zumo
@@ -91,7 +94,9 @@ class App:
 
         self.serial_error, self.zumo_last = "", ""
         try:
-            self.ser = serial.Serial(port, 115200, timeout=0.5)
+            # write_timeout=0: si el Zumo está ocupado y su buffer se llena, se descarta la pose
+            # en vez de congelar la ventana.
+            self.ser = serial.Serial(port, 115200, timeout=0.5, write_timeout=0)
         except serial.SerialException as e:
             self.ser, self.serial_error = None, f"no se pudo abrir {port}: {e}\n(¿monitor serial de VS Code abierto?)"
         if self.ser:
@@ -132,6 +137,8 @@ class App:
         if self.ser:
             try:
                 self.ser.write((cmd + "\n").encode())
+            except serial.SerialTimeoutException:
+                pass
             except serial.SerialException as e:
                 self.serial_error = str(e)
 
@@ -194,6 +201,8 @@ class App:
             kind, value = self.events.get()
             if kind == "pose":
                 self.pose, self.pose_time = value, now
+                # La misma pose al Zumo por el USB: para "l" no depende del CAN ni de la Pico.
+                self.send("P {:.3f} {:.3f} {:.1f}".format(*value))
             elif kind == "beta":
                 self.beta, self.beta_time = value, now
             else:

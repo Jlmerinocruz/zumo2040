@@ -14,8 +14,8 @@
 // sensores (../claro/claro.h). Con el Zumo en marcha, B otra vez = paro.
 //
 // Cámara (opcional): recibe LP_POSE (0x100) de la Pico 2 W por CAN, como
-// ZumoWaypointFollower. Con las esquinas blanca (0,0) y oscura (1,1) guardadas da la
-// referencia real de r y α para calibrar y medir sin cinta ni transportador, y en "ir a
+// ZumoWaypointFollower, o la línea "P x y ang_deg" por el USB (la manda gui/gris_en_vivo.py).
+// Con las esquinas blanca (0,0) y oscura (1,1) guardadas da la referencia real de r y α para calibrar y medir sin cinta ni transportador, y en "ir a
 // lo más oscuro" lo saca de la zona plana junto a la esquina blanca.
 //
 // Se maneja desde el monitor serial (escribir el comando y "Send"). Comandos:
@@ -108,21 +108,68 @@ static bool can_ok;
 static claro_corner_t corner = {WHITE_X, WHITE_Y};      // (0,0) del degradado
 static claro_corner_t dark_corner = {DARK_X, DARK_Y};   // (1,1) del degradado
 
-// Pose de la cámara: vacía lo que el MCP2515 tenga guardado (puede ser viejo: solo
-// guarda 2 mensajes), espera un cuadro nuevo y se queda con la última pose que llegó.
+// Línea del serial armándose. La lee el lazo principal (comandos) y, mientras el Zumo se
+// mueve, read_line desde camera_pose/claro_wait (ahí solo se atienden las líneas P).
+static char line[48];
+static int line_len;
+
+// true cuando completa una línea (queda en line, sin el salto).
+static bool read_line(void) {
+    int ch;
+    while ((ch = getchar_timeout_us(0)) >= 0) {
+        if (ch == '\r' || ch == '\n') {
+            if (line_len) { line[line_len] = '\0'; line_len = 0; return true; }
+        } else if (line_len < (int)sizeof line - 1) {
+            line[line_len++] = (char)ch;
+        }
+    }
+    return false;
+}
+
+// Pose que manda la GUI por el USB ("P x y ang_deg", la misma cámara): no depende del CAN.
+static struct { float x, y, th; uint32_t t_ms; bool ok; } usb_pose;
+
+static bool parse_usb_pose(const char *l) {
+    float x, y, a;
+    if (l[0] != 'P' || sscanf(l + 1, "%f %f %f", &x, &y, &a) != 3) return false;
+    usb_pose.x = x;
+    usb_pose.y = y;
+    usb_pose.th = a / DEG;
+    usb_pose.t_ms = to_ms_since_boot(get_absolute_time());
+    usb_pose.ok = true;
+    return true;
+}
+
+// Mientras el Zumo está ocupado solo se atienden las poses de la GUI; lo demás se descarta.
+static void poll_usb_pose(void) {
+    while (read_line()) parse_usb_pose(line);
+}
+
+// Pose de la cámara: espera un cuadro nuevo (POSE_WAIT_MS) y se queda con la última pose que
+// llegó, por el USB (GUI) o por CAN (Pico). Antes vacía lo que el MCP2515 tenga guardado
+// (puede ser viejo: solo guarda 2 mensajes).
 static bool camera_pose(float *x, float *y, float *theta) {
-    if (!can_ok) return false;
     can_frame_t f;
     pose_t p;
     bool got = false;
-    while (mcp2515_read_message(&f)) {}
-    sleep_ms(POSE_WAIT_MS);
-    while (mcp2515_read_message(&f))
+    uint32_t t0 = to_ms_since_boot(get_absolute_time());
+    while (can_ok && mcp2515_read_message(&f)) {}
+    while (to_ms_since_boot(get_absolute_time()) - t0 < POSE_WAIT_MS) {
+        poll_usb_pose();
+        sleep_ms(5);
+    }
+    while (can_ok && mcp2515_read_message(&f))
         if (lp_decode(&f, &p)) got = true;
-    if (!got) return false;
-    *x = p.x;
-    *y = p.y;
-    *theta = p.theta;
+    if (got) {
+        *x = p.x;
+        *y = p.y;
+        *theta = p.theta;
+        return true;
+    }
+    if (!usb_pose.ok || usb_pose.t_ms - t0 > POSE_WAIT_MS) return false;   // sin pose nueva
+    *x = usb_pose.x;
+    *y = usb_pose.y;
+    *theta = usb_pose.th;
     return true;
 }
 
@@ -290,7 +337,10 @@ static void print_pose(char cmd) {
 // Funciones del Zumo para claro.c.
 static bool claro_read(float t_us[CLARO_SENSORS], int n) { return refl_read_avg(t_us, n) == 0; }
 static uint32_t claro_now(void) { return to_ms_since_boot(get_absolute_time()); }
-static void claro_wait(uint32_t ms) { sleep_ms(ms); }
+static void claro_wait(uint32_t ms) {
+    poll_usb_pose();
+    sleep_ms(ms);
+}
 static bool claro_stop(void) { return button_b_is_pressed(); }
 
 static const claro_hw_t CLARO_HW = {
@@ -371,10 +421,10 @@ static void help(void) {
            "          Boton A = m, boton B = %s (y paro)\n", B_A_LO_OSCURO ? "o" : "g");
 }
 
-static void run_command(char *line) {
+static void run_command(char *cmd) {
     float r = 0.0f, a = 0.0f;
-    int k = sscanf(line + 1, "%f %f", &r, &a);
-    switch (line[0]) {
+    int k = sscanf(cmd + 1, "%f %f", &r, &a);
+    switch (cmd[0]) {
     case 'n': cal.n = 0; memset(&st, 0, sizeof st); printf("# tabla y estadisticas borradas\n"); break;
     case 'c': cal_add(k >= 1 ? r : 0.0f); break;
     case 't': cal_print(); break;
@@ -382,7 +432,7 @@ static void run_command(char *line) {
     case 's': print_stats(); break;
     case 'g': run_claro(false); break;
     case 'o': run_claro(true); break;
-    case 'p': case 'w': case 'k': print_pose(line[0]); break;
+    case 'p': case 'w': case 'k': print_pose(cmd[0]); break;
     case 'l': locate(); break;
     case 'v': live = true; break;
     case 'q': live = false; break;
@@ -412,8 +462,6 @@ int main(void) {
     cal_check();
     help();
 
-    char line[32];
-    int len = 0;
     uint32_t last_live = 0;
     while (true) {
         uint32_t now = to_ms_since_boot(get_absolute_time());
@@ -421,12 +469,7 @@ int main(void) {
             last_live = now;
             print_live();
         }
-        int ch = getchar_timeout_us(0);
-        if (ch == '\r' || ch == '\n') {
-            if (len) { line[len] = '\0'; run_command(line); len = 0; }
-        } else if (ch >= 0 && len < (int)sizeof line - 1) {
-            line[len++] = (char)ch;
-        }
+        if (read_line() && !parse_usb_pose(line)) run_command(line);
         if (button_a_is_pressed()) {
             while (button_a_is_pressed()) sleep_ms(10);
             yellow_led(1);
