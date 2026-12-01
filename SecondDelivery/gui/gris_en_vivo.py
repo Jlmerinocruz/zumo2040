@@ -47,7 +47,6 @@ SENS = "#8e44ad"
 class App:
     def __init__(self, root, pico_ip, server_ip, white, dark):
         self.root = root
-        self.pico_ip = pico_ip
         self.events = queue.Queue()
         self.pose, self.pose_time = None, 0.0
         self.gray, self.gray_time = None, 0.0     # (r_m o None, suma_us, en_tabla)
@@ -91,6 +90,14 @@ class App:
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         self.sock.bind(("", 0))
+        if hasattr(socket, "SIO_UDP_CONNRESET"):
+            # Windows: un "puerto inalcanzable" de otro equipo haría fallar recvfrom.
+            self.sock.ioctl(socket.SIO_UDP_CONNRESET, False)
+        # Sin --pico: broadcast general y también el de la red del servidor (x.y.z.255), por si
+        # Windows manda el general por otra interfaz.
+        self.hello_to = [pico_ip] if pico_ip else [
+            "255.255.255.255", server_ip.rsplit(".", 1)[0] + ".255"]
+        self.pico_packets, self.pico_last, self.hello_error = 0, "", ""
         threading.Thread(target=self.rx_pico, daemon=True).start()
         threading.Thread(target=self.rx_camera, args=(server_ip,), daemon=True).start()
         root.after(0, self.hello)
@@ -124,16 +131,24 @@ class App:
             c.create_text(px, py - 14, text=name, fill=GREEN_DARK, font=(FONT, 9, "bold"))
 
     def hello(self):
-        try:
-            self.sock.sendto(b"HOLA", (self.pico_ip or "255.255.255.255", PICO_PORT))
-        except OSError:
-            pass
+        self.hello_error = ""
+        for ip in self.hello_to:
+            try:
+                self.sock.sendto(b"HOLA", (ip, PICO_PORT))
+            except OSError as e:
+                self.hello_error = f"HOLA a {ip}: {e}"
         self.root.after(HELLO_MS, self.hello)
 
     def rx_pico(self):
         while True:
-            data, _ = self.sock.recvfrom(256)
-            parts = data.decode(errors="replace").split()
+            try:
+                data, addr = self.sock.recvfrom(256)
+            except OSError:
+                continue
+            text = data.decode(errors="replace").strip()
+            self.pico_packets += 1
+            self.pico_last = f"{addr[0]}: {text}"
+            parts = text.split()
             if len(parts) == 5 and parts[0] == "GRIS":
                 try:
                     self.events.put(("gris", [int(p) for p in parts[1:]]))
@@ -205,6 +220,12 @@ class App:
             self.where.configure(text="Fuera del degradado", fg=MUTED)
         elif not fresh:
             self.where.configure(text="Dentro del degradado\n(no llegan datos de los sensores)", fg=TEXT)
+            lines.append(f"\nHOLA a {', '.join(self.hello_to)}")
+            lines.append(f"paquetes de la Pico: {self.pico_packets}")
+            if self.pico_last:
+                lines.append(f"último: {self.pico_last}")
+            if self.hello_error:
+                lines.append(self.hello_error)
         else:
             self.where.configure(text="Dentro del degradado", fg=GREEN_DARK)
             r_s, s_us, in_range = self.gray
