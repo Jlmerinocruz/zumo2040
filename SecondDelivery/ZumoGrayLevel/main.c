@@ -37,6 +37,9 @@
 //              respecto al frente (gradiente); compara contra la cámara
 // Botón A = "m" sin referencia (prende el LED amarillo mientras lee).
 //
+// En vivo (GUI ../gui/gris_en_vivo.py): estando quieto manda cada 200 ms por CAN GRAY_POS
+// (0x113) el radio que dan los sensores; tras "l", también β. La Pico 2 W lo reenvía por UDP.
+//
 // Salida en CSV para el reporte:
 //   C,r_m,t1,t2,t3,t4,t5                          (calibración, µs)
 //   M,t1..t5,r0_m,alfa_deg,en_tabla[,r_ref,a_ref,err_r_mm,err_a_deg]
@@ -72,6 +75,10 @@ _Static_assert(REFL_COUNT == ALPHA_SENSORS, "5 sensores en los dos módulos");
 #define DARK_Y      -0.072f
 #define SENSOR_AHEAD 0.055f  // m, del centro del marcador a la fila de sensores (regla, 30/11)
 #define POSE_WAIT_MS 250    // espera un cuadro nuevo de la cámara (~8 por segundo)
+#define GRAY_ID     0x113   // GRAY_POS: lo que dicen los sensores, hacia la GUI (vía la Pico)
+#define GRAY_DLC    7
+#define GRAY_MS     200     // cada cuánto se manda estando quieto
+#define GRAY_NONE   0x7FFF  // "no hay": radio sin piso o β no medido en este mensaje
 
 // Tabla con la que arranca: calibración del laboratorio (30/11, 23:39) con el radio que da
 // la cámara en la posición de los sensores (comando "c"), sobre la diagonal y apuntando a
@@ -313,6 +320,34 @@ static void run_claro(bool dark) {
     wait_release_b();
 }
 
+// GRAY_POS (0x113) hacia la GUI: radio de los sensores [mm] (GRAY_NONE = sin piso), suma de
+// los 5 sensores [µs], β [0.1°] (GRAY_NONE = no se midió en este mensaje; solo va con "l")
+// y banderas (bit 0 = radio dentro de la tabla). int16/uint16 big-endian.
+static void send_gray(bool floor, float r0, float sum, bool in_range, bool has_beta, float beta) {
+    if (!can_ok) return;
+    int16_t r_mm = floor ? (int16_t)fminf(r0 * 1000.0f + 0.5f, 32766.0f) : GRAY_NONE;
+    uint16_t sum_us = (uint16_t)fminf(sum + 0.5f, 65535.0f);
+    int16_t b = has_beta ? (int16_t)lroundf(beta * DEG * 10.0f) : GRAY_NONE;
+    can_frame_t f = {.id = GRAY_ID, .dlc = GRAY_DLC,
+                     .data = {(uint8_t)((uint16_t)r_mm >> 8), (uint8_t)r_mm, (uint8_t)(sum_us >> 8),
+                              (uint8_t)sum_us, (uint8_t)((uint16_t)b >> 8), (uint8_t)b, in_range}};
+    mcp2515_send_message(&f);
+}
+
+static float sum5(const float t[REFL_COUNT]) {
+    float s = 0.0f;
+    for (int i = 0; i < REFL_COUNT; i++) s += t[i];
+    return s;
+}
+
+// Estando quieto, cada GRAY_MS: radio con la tabla, para verlo en vivo en la GUI.
+static void stream_gray(void) {
+    float t[REFL_COUNT], a, r0 = 0.0f;
+    bool floor = refl_read_avg(t, N_READS) == 0;
+    bool in_range = floor && alpha_estimate(&cal, t, &a, &r0);
+    send_gray(floor, r0, floor ? sum5(t) : 0.0f, in_range, false, 0.0f);
+}
+
 // Localización con el gris (comando "l"): el gris solo depende de la distancia a la
 // esquina blanca, así que los sensores dan el radio r (tabla) y, con el gradiente, hacia
 // dónde queda la esquina respecto al frente (β). Con r y β se sabe en qué arco está y hacia
@@ -330,6 +365,7 @@ static void locate(void) {
     float b_cam = remainderf(atan2f(corner.y - sy, corner.x - sx) - th, 6.2831853f);
     float er = (r0 - r_cam) * 1000.0f, eb = remainderf(beta - b_cam, 6.2831853f) * DEG;
     printf("L,%.3f,%.3f,%.0f,%.1f,%.1f,%.1f,%d\n", r0, r_cam, er, beta * DEG, b_cam * DEG, eb, in_range);
+    send_gray(true, r0, sum5(t), in_range, true, beta);
     printf("# sensores: r = %.3f m, esquina blanca a %.0f deg del frente%s\n", r0, beta * DEG,
            in_range ? "" : " (r FUERA DE LA TABLA)");
     printf("# camara:   r = %.3f m, esquina blanca a %.0f deg del frente | error r %.0f mm, angulo %.0f deg\n",
@@ -390,7 +426,13 @@ int main(void) {
 
     char line[32];
     int len = 0;
+    uint32_t last_gray = 0;
     while (true) {
+        uint32_t now = to_ms_since_boot(get_absolute_time());
+        if (now - last_gray >= GRAY_MS) {
+            last_gray = now;
+            stream_gray();
+        }
         int ch = getchar_timeout_us(0);
         if (ch == '\r' || ch == '\n') {
             if (len) { line[len] = '\0'; run_command(line); len = 0; }
