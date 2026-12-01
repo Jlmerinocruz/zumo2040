@@ -132,6 +132,28 @@ static void run_case(const char *name, bool dark, bool cam, float r0, float bear
     if (ok) n_pass++; else n_fail++;
 }
 
+// claro_gradient (comando l): β = hacia dónde queda la esquina blanca respecto al frente.
+static void run_gradient(float r0, float bearing_deg, float head_deg) {
+    float b = bearing_deg * PI / 180.0f;
+    z.x = r0 * cosf(b);
+    z.y = r0 * sinf(b);
+    z.th = head_deg * PI / 180.0f;
+    z.t = 0.0f;
+    z.vl = z.vr = 0.0f;
+    z.g_w = 0.41f;
+    z.g_right = 1.0f;
+    const claro_hw_t hw = {sim_read, sim_motors, sim_now, sim_wait, sim_stop, sim_pose};
+    float beta;
+    bool ok = claro_gradient(&hw, &beta);
+    float sx = z.x + SENSOR_D * cosf(z.th), sy = z.y + SENSOR_D * sinf(z.th);
+    float want = atan2f(-sy, -sx) - z.th;
+    float err = ok ? remainderf(beta - want, 2.0f * PI) * 180.0f / PI : NAN;
+    ok = ok && fabsf(err) < 15.0f;
+    printf("%s  gradiente: r %.2f, mirando %4.0f deg        error de beta %+5.1f deg\n",
+           ok ? "PASS" : "FAIL", r0, head_deg, err);
+    if (ok) n_pass++; else n_fail++;
+}
+
 int main(void) {
     srand(1);
     // Esquina blanca en (0,0); el degradado se oscurece hacia +x, +y.
@@ -159,6 +181,10 @@ int main(void) {
     run_case("claro + camara: r 1.40, de lado", false, true, 1.40f, 30.0f, 300.0f, 0.41f, 1.0f);
     run_case("claro + camara: r 1.00, mirando a lo claro", false, true, 1.00f, 60.0f, 240.0f, 0.41f, 1.0f);
     run_case("claro + camara: gira mas lento", false, true, 1.20f, 20.0f, 100.0f, 0.30f, 1.0f);
+    run_gradient(0.95f, 45.0f, 0.0f);
+    run_gradient(1.05f, 30.0f, 200.0f);
+    run_gradient(1.15f, 60.0f, 100.0f);
+    run_gradient(1.30f, 45.0f, 300.0f);
     printf("%d PASS, %d FAIL\n", n_pass, n_fail);
     return n_fail ? 1 : 0;
 }

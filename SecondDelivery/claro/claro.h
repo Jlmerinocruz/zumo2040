@@ -62,8 +62,9 @@ typedef enum {
 claro_result_t claro_run(const claro_hw_t *hw, bool dark, const claro_corner_t *corner);
 const char *claro_result_name(claro_result_t r);
 
-// Mide con los sensores hacia dónde se aclara el gris: prueba dos rumbos a 90° (avanza
-// ~10 cm, mide y regresa; la cámara solo para girar exacto) y vuelve al rumbo inicial.
+// Mide con los sensores hacia dónde se aclara el gris: prueba cuatro rumbos a 90° (en cada
+// uno avanza ~10 cm, mide y regresa; la cámara solo para girar exacto), toma la diferencia
+// centrada en cada eje y vuelve al rumbo inicial.
 // *beta (rad) = dirección hacia lo más claro respecto al frente del Zumo (0 = enfrente,
 // positivo = a la izquierda). En el degradado radial es la dirección a la esquina blanca.
 bool claro_gradient(const claro_hw_t *hw, float *beta);
