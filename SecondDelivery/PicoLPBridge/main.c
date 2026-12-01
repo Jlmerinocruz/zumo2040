@@ -12,8 +12,6 @@
 //   CAN WP_STATUS ID 0x111 DLC 7 (estado, waypoint, sentido, largo hacia adelante y
 //     hacia atrás en cm) -> UDP "ESTADO e n s f r" a la GUI (la dirección que mandó el último
 //     comando; "HOLA" solo registra la dirección).
-//   CAN GRAY_POS ID 0x113 DLC 7 (de ZumoGrayLevel: radio [mm], suma de los sensores [µs], β
-//     [0.1°] y banderas) -> UDP "GRIS r s b f" a la misma dirección (../gui/gris_en_vivo.py).
 //
 // Y escucha el micrófono (MAX4466 en GP26, audio.c y ../dsp/): un tono de comando
 // confirmado va al Zumo como CAN WP_TONE ID 0x112 DLC 1 (byte 0 = 1 o 2) y se avisa a la
@@ -76,8 +74,6 @@
 #define WP_GOTO_DLC   1
 #define WP_STATUS_ID  0x111
 #define WP_STATUS_DLC 7
-#define GRAY_ID       0x113   // GRAY_POS: radio (y β) que dan los sensores de reflectancia
-#define GRAY_DLC      7
 #define WP_TONE_ID    0x112
 #define WP_TONE_DLC   1
 #define WAYPOINT_COUNT 14
@@ -290,20 +286,14 @@ static void send_goto(uint8_t wp) {
     push_reply(text);
 }
 
-// WP_STATUS y GRAY_POS del Zumo hacia la GUI.
+// WP_STATUS del Zumo hacia la GUI.
 static void read_status(void) {
     can_frame_t rx;
     for (int n = 0; n < MAX_RX_FRAMES && mcp2515_read_message(&rx); n++) {
+        if (rx.id != WP_STATUS_ID || rx.dlc < WP_STATUS_DLC) continue;
         char text[32];
-        if (rx.id == WP_STATUS_ID && rx.dlc >= WP_STATUS_DLC)
-            snprintf(text, sizeof text, "ESTADO %u %u %u %u %u", rx.data[0], rx.data[1], rx.data[2],
-                     (unsigned)((rx.data[3] << 8) | rx.data[4]), (unsigned)((rx.data[5] << 8) | rx.data[6]));
-        else if (rx.id == GRAY_ID && rx.dlc >= GRAY_DLC)
-            snprintf(text, sizeof text, "GRIS %d %u %d %u", (int16_t)((rx.data[0] << 8) | rx.data[1]),
-                     (unsigned)((rx.data[2] << 8) | rx.data[3]), (int16_t)((rx.data[4] << 8) | rx.data[5]),
-                     rx.data[6]);
-        else
-            continue;
+        snprintf(text, sizeof text, "ESTADO %u %u %u %u %u", rx.data[0], rx.data[1], rx.data[2],
+                 (unsigned)((rx.data[3] << 8) | rx.data[4]), (unsigned)((rx.data[5] << 8) | rx.data[6]));
         push_reply(text);
     }
 }

@@ -1,24 +1,24 @@
 """Localización con el degradado de gris, en vivo: lo que dicen los sensores contra la cámara.
 
-Uso (desde SecondDelivery/, conectado al WiFi del laboratorio; el Zumo con ZumoGrayLevel y la
-Pico 2 W con PicoLPBridge):
-    python gui/gris_en_vivo.py --pico 192.168.12.237
+Uso (desde SecondDelivery/, conectado al WiFi del laboratorio; el Zumo con ZumoGrayLevel y
+conectado por USB a la laptop, con el monitor serial de VS Code CERRADO; la Pico 2 W con
+PicoLPBridge para la pose de la cámara):
+    pip install pyserial          (una sola vez)
+    python gui/gris_en_vivo.py --puerto COM6
 
-El degradado es radial: el gris solo depende de la distancia r a la esquina blanca. El Zumo,
-estando quieto, manda cada 200 ms por CAN GRAY_POS (0x113) el radio que dan sus sensores con
-la tabla de calibración; la Pico lo reenvía como "GRIS r s b f" (radio en mm, suma de los 5
-sensores en µs, β en 0.1° y banderas). β = hacia dónde queda la esquina blanca respecto al
-frente del Zumo (0 = enfrente, + = a la izquierda); solo llega después del comando "l" del
-monitor serial, porque para medirlo el Zumo se mueve.
+El degradado es radial: el gris solo depende de la distancia r a la esquina blanca. La GUI
+abre el serial del Zumo y le manda "v": el Zumo imprime cada 200 ms la línea D con el radio
+que dan sus sensores con la tabla de calibración. El botón "Medir ángulo" manda "l": el Zumo
+se mueve ~10 cm para medir el gradiente y regresa; de su línea L sale β = hacia dónde queda la
+esquina blanca respecto al frente del Zumo (0 = enfrente, + = a la izquierda). Al cerrar
+manda "q".
 
 El mapa muestra:
   - el degradado (esquina blanca = (0,0), oscura = (1,1)) y al Zumo según la cámara;
   - solo si la cámara lo ve dentro del degradado: el arco de radio r que dicen los sensores
     (el Zumo está en algún punto de ese arco) y, si ya se midió β, el punto que sale de juntar
     r y β con el rumbo de la cámara (rombo morado).
-La GUI manda "HOLA" cada 2 s a la Pico (puerto 5002) para que le reenvíe los avisos. Si también
-está abierta elegir_waypoint.py, la Pico le contesta a la última que mandó algo.
-Solo usa la biblioteca estándar de Python (tkinter incluido).
+Usa la biblioteca estándar de Python (tkinter incluido) y pyserial.
 """
 import argparse
 import math
@@ -28,16 +28,16 @@ import threading
 import time
 import tkinter as tk
 
-from elegir_waypoint import (BG, CAMERA_PORT, FONT, GREEN, GREEN_DARK, MUTED, PANEL, PICO_PORT,
+import serial
+
+from elegir_waypoint import (BG, CAMERA_PORT, FONT, GREEN, GREEN_DARK, MUTED, PANEL,
                              POSE_TIMEOUT_S, SUBSCRIBE_PORT, TEXT, YELLOW, parse_pose, wrap_pi)
 
 # Esquinas del degradado en coordenadas de la cámara (comandos w y k de ZumoGrayLevel).
 WHITE = (0.592, -1.209)
 DARK = (-0.390, -0.072)
 SENSOR_AHEAD = 0.055     # m, del centro del marcador a la fila de sensores
-GRAY_NONE = 0x7FFF       # "no hay" en GRAY_POS
 GRAY_TIMEOUT_S = 1.0
-HELLO_MS = 2000
 SIZE = 560               # pixeles del mapa
 MARGIN = 40
 CELLS = 24               # cuadros por lado para pintar el degradado
@@ -45,7 +45,7 @@ SENS = "#8e44ad"
 
 
 class App:
-    def __init__(self, root, pico_ip, server_ip, white, dark):
+    def __init__(self, root, port, server_ip, white, dark):
         self.root = root
         self.events = queue.Queue()
         self.pose, self.pose_time = None, 0.0
@@ -82,25 +82,23 @@ class App:
         self.info = tk.Label(panel, text="", bg=PANEL, fg=TEXT, anchor="w", justify="left",
                              font=("Consolas", 10))
         self.info.pack(anchor="w", pady=(8, 0))
-        tk.Label(panel, text="Amarillo = cámara (punto = sensores)\nMorado = lo que dicen los sensores\n"
-                             "Para β: mandar \"l\" por el serial del Zumo", bg=PANEL, fg=MUTED,
-                 justify="left", font=(FONT, 9)).pack(anchor="w", pady=(12, 0))
+        tk.Button(panel, text="Medir ángulo (el Zumo avanza ~10 cm y regresa)", bg=GREEN, fg="white",
+                  activebackground=GREEN_DARK, activeforeground="white", relief="flat",
+                  font=(FONT, 10, "bold"), command=lambda: self.send("l")).pack(fill="x", pady=(12, 0), ipady=4)
+        tk.Label(panel, text="Amarillo = cámara (punto = sensores)\nMorado = lo que dicen los sensores",
+                 bg=PANEL, fg=MUTED, justify="left", font=(FONT, 9)).pack(anchor="w", pady=(12, 0))
         self.draw_gradient()
 
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-        self.sock.bind(("", 0))
-        if hasattr(socket, "SIO_UDP_CONNRESET"):
-            # Windows: un "puerto inalcanzable" de otro equipo haría fallar recvfrom.
-            self.sock.ioctl(socket.SIO_UDP_CONNRESET, False)
-        # Sin --pico: broadcast general y también el de la red del servidor (x.y.z.255), por si
-        # Windows manda el general por otra interfaz.
-        self.hello_to = [pico_ip] if pico_ip else [
-            "255.255.255.255", server_ip.rsplit(".", 1)[0] + ".255"]
-        self.pico_packets, self.pico_last, self.hello_error = 0, "", ""
-        threading.Thread(target=self.rx_pico, daemon=True).start()
+        self.serial_error, self.zumo_last = "", ""
+        try:
+            self.ser = serial.Serial(port, 115200, timeout=0.5)
+        except serial.SerialException as e:
+            self.ser, self.serial_error = None, f"no se pudo abrir {port}: {e}\n(¿monitor serial de VS Code abierto?)"
+        if self.ser:
+            threading.Thread(target=self.rx_zumo, daemon=True).start()
+            self.send("v")
         threading.Thread(target=self.rx_camera, args=(server_ip,), daemon=True).start()
-        root.after(0, self.hello)
+        root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(50, self.update)
 
     def px(self, x, y):
@@ -130,30 +128,35 @@ class App:
             c.create_oval(px - 5, py - 5, px + 5, py + 5, fill=GREEN_DARK, outline="")
             c.create_text(px, py - 14, text=name, fill=GREEN_DARK, font=(FONT, 9, "bold"))
 
-    def hello(self):
-        self.hello_error = ""
-        for ip in self.hello_to:
+    def send(self, cmd):
+        if self.ser:
             try:
-                self.sock.sendto(b"HOLA", (ip, PICO_PORT))
-            except OSError as e:
-                self.hello_error = f"HOLA a {ip}: {e}"
-        self.root.after(HELLO_MS, self.hello)
+                self.ser.write((cmd + "\n").encode())
+            except serial.SerialException as e:
+                self.serial_error = str(e)
 
-    def rx_pico(self):
+    def close(self):
+        self.send("q")
+        self.root.destroy()
+
+    def rx_zumo(self):
+        """Líneas del Zumo: D,r_m,suma_us,en_tabla (en vivo) y L,... (comando l)."""
         while True:
             try:
-                data, addr = self.sock.recvfrom(256)
-            except OSError:
-                continue
-            text = data.decode(errors="replace").strip()
-            self.pico_packets += 1
-            self.pico_last = f"{addr[0]}: {text}"
-            parts = text.split()
-            if len(parts) == 5 and parts[0] == "GRIS":
-                try:
-                    self.events.put(("gris", [int(p) for p in parts[1:]]))
-                except ValueError:
-                    pass
+                line = self.ser.readline().decode(errors="replace").strip()
+            except serial.SerialException as e:
+                self.serial_error = str(e)
+                return
+            parts = line.split(",")
+            try:
+                if parts[0] == "D" and len(parts) == 4:
+                    self.events.put(("gris", (float(parts[1]), float(parts[2]), parts[3] == "1")))
+                elif parts[0] == "L" and len(parts) == 8:
+                    self.events.put(("beta", math.radians(float(parts[4]))))
+                elif line and not line.startswith(("D,", "G,")):
+                    self.zumo_last = line
+            except ValueError:
+                pass
 
     def rx_camera(self, server_ip):
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -187,12 +190,11 @@ class App:
             kind, value = self.events.get()
             if kind == "pose":
                 self.pose, self.pose_time = value, now
+            elif kind == "beta":
+                self.beta, self.beta_time = value, now
             else:
-                r_mm, s_us, b, flags = value
-                self.gray = (None if r_mm == GRAY_NONE else r_mm / 1000, s_us, bool(flags & 1))
-                self.gray_time = now
-                if b != GRAY_NONE:
-                    self.beta, self.beta_time = math.radians(b / 10), now
+                r, s_us, in_range = value
+                self.gray, self.gray_time = (None if r < 0 else r, round(s_us), in_range), now
         self.draw(now)
         self.root.after(50, self.update)
 
@@ -220,12 +222,10 @@ class App:
             self.where.configure(text="Fuera del degradado", fg=MUTED)
         elif not fresh:
             self.where.configure(text="Dentro del degradado\n(no llegan datos de los sensores)", fg=TEXT)
-            lines.append(f"\nHOLA a {', '.join(self.hello_to)}")
-            lines.append(f"paquetes de la Pico: {self.pico_packets}")
-            if self.pico_last:
-                lines.append(f"último: {self.pico_last}")
-            if self.hello_error:
-                lines.append(self.hello_error)
+            if self.serial_error:
+                lines.append("\n" + self.serial_error)
+            if self.zumo_last:
+                lines.append(f"\núltimo del Zumo: {self.zumo_last[:40]}")
         else:
             self.where.configure(text="Dentro del degradado", fg=GREEN_DARK)
             r_s, s_us, in_range = self.gray
@@ -268,13 +268,13 @@ class App:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--pico", default="", help="IP de la Pico 2 W (la imprime por serial)")
+    ap.add_argument("--puerto", default="COM6", help="puerto serial del Zumo (el del monitor de VS Code)")
     ap.add_argument("--servidor", default="192.168.12.1", help="IP del servidor de la cámara")
     ap.add_argument("--blanca", nargs=2, type=float, default=WHITE, metavar=("X", "Y"))
     ap.add_argument("--oscura", nargs=2, type=float, default=DARK, metavar=("X", "Y"))
     args = ap.parse_args()
     root = tk.Tk()
-    App(root, args.pico, args.servidor, tuple(args.blanca), tuple(args.oscura))
+    App(root, args.puerto, args.servidor, tuple(args.blanca), tuple(args.oscura))
     root.mainloop()
 
 

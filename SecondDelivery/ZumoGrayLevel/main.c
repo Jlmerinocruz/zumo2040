@@ -35,10 +35,11 @@
 //   k          guarda la pose actual como esquina oscura, el (1,1)
 //   l          localiza con el gris: radio (tabla) y dirección de la esquina blanca
 //              respecto al frente (gradiente); compara contra la cámara
+//   v / q      empieza / deja de imprimir la línea D en vivo (la manda la GUI)
 // Botón A = "m" sin referencia (prende el LED amarillo mientras lee).
 //
-// En vivo (GUI ../gui/gris_en_vivo.py): estando quieto manda cada 200 ms por CAN GRAY_POS
-// (0x113) el radio que dan los sensores; tras "l", también β. La Pico 2 W lo reenvía por UDP.
+// En vivo (GUI ../gui/gris_en_vivo.py, conectada a este mismo USB): "v" imprime cada 200 ms
+// la línea D,r_m,suma_us,en_tabla (r = −1 sin piso); "q" la calla. β sale de la línea L.
 //
 // Salida en CSV para el reporte:
 //   C,r_m,t1,t2,t3,t4,t5                          (calibración, µs)
@@ -75,10 +76,7 @@ _Static_assert(REFL_COUNT == ALPHA_SENSORS, "5 sensores en los dos módulos");
 #define DARK_Y      -0.072f
 #define SENSOR_AHEAD 0.055f  // m, del centro del marcador a la fila de sensores (regla, 30/11)
 #define POSE_WAIT_MS 250    // espera un cuadro nuevo de la cámara (~8 por segundo)
-#define GRAY_ID     0x113   // GRAY_POS: lo que dicen los sensores, hacia la GUI (vía la Pico)
-#define GRAY_DLC    7
-#define GRAY_MS     200     // cada cuánto se manda estando quieto
-#define GRAY_NONE   0x7FFF  // "no hay": radio sin piso o β no medido en este mensaje
+#define LIVE_MS     200     // con "v": cada cuánto imprime la línea D (GUI en vivo)
 
 // Tabla con la que arranca: calibración del laboratorio (30/11, 23:39) con el radio que da
 // la cámara en la posición de los sensores (comando "c"), sobre la diagonal y apuntando a
@@ -320,32 +318,20 @@ static void run_claro(bool dark) {
     wait_release_b();
 }
 
-// GRAY_POS (0x113) hacia la GUI: radio de los sensores [mm] (GRAY_NONE = sin piso), suma de
-// los 5 sensores [µs], β [0.1°] (GRAY_NONE = no se midió en este mensaje; solo va con "l")
-// y banderas (bit 0 = radio dentro de la tabla). int16/uint16 big-endian.
-static void send_gray(bool floor, float r0, float sum, bool in_range, bool has_beta, float beta) {
-    if (!can_ok) return;
-    int16_t r_mm = floor ? (int16_t)fminf(r0 * 1000.0f + 0.5f, 32766.0f) : GRAY_NONE;
-    uint16_t sum_us = (uint16_t)fminf(sum + 0.5f, 65535.0f);
-    int16_t b = has_beta ? (int16_t)lroundf(beta * DEG * 10.0f) : GRAY_NONE;
-    can_frame_t f = {.id = GRAY_ID, .dlc = GRAY_DLC,
-                     .data = {(uint8_t)((uint16_t)r_mm >> 8), (uint8_t)r_mm, (uint8_t)(sum_us >> 8),
-                              (uint8_t)sum_us, (uint8_t)((uint16_t)b >> 8), (uint8_t)b, in_range}};
-    mcp2515_send_message(&f);
-}
-
 static float sum5(const float t[REFL_COUNT]) {
     float s = 0.0f;
     for (int i = 0; i < REFL_COUNT; i++) s += t[i];
     return s;
 }
 
-// Estando quieto, cada GRAY_MS: radio con la tabla, para verlo en vivo en la GUI.
-static void stream_gray(void) {
-    float t[REFL_COUNT], a, r0 = 0.0f;
+static bool live;   // "v" / "q": imprime o no la línea D cada LIVE_MS
+
+// Línea D para la GUI en vivo: radio con la tabla (−1 = sin piso) y suma de los sensores.
+static void print_live(void) {
+    float t[REFL_COUNT], a, r0 = -1.0f;
     bool floor = refl_read_avg(t, N_READS) == 0;
     bool in_range = floor && alpha_estimate(&cal, t, &a, &r0);
-    send_gray(floor, r0, floor ? sum5(t) : 0.0f, in_range, false, 0.0f);
+    printf("D,%.3f,%.0f,%d\n", floor ? r0 : -1.0f, floor ? sum5(t) : 0.0f, in_range);
 }
 
 // Localización con el gris (comando "l"): el gris solo depende de la distancia a la
@@ -365,7 +351,6 @@ static void locate(void) {
     float b_cam = remainderf(atan2f(corner.y - sy, corner.x - sx) - th, 6.2831853f);
     float er = (r0 - r_cam) * 1000.0f, eb = remainderf(beta - b_cam, 6.2831853f) * DEG;
     printf("L,%.3f,%.3f,%.0f,%.1f,%.1f,%.1f,%d\n", r0, r_cam, er, beta * DEG, b_cam * DEG, eb, in_range);
-    send_gray(true, r0, sum5(t), in_range, true, beta);
     printf("# sensores: r = %.3f m, esquina blanca a %.0f deg del frente%s\n", r0, beta * DEG,
            in_range ? "" : " (r FUERA DE LA TABLA)");
     printf("# camara:   r = %.3f m, esquina blanca a %.0f deg del frente | error r %.0f mm, angulo %.0f deg\n",
@@ -381,7 +366,8 @@ static void help(void) {
            "          t (tabla) | m [R A] (medir; referencia R m y A deg o la camara) |\n"
            "          s (resumen) | x (borrar resumen) | g / o (ir a lo mas claro / oscuro) |\n"
            "          p (pose camara) | w / k (guardar esquina blanca (0,0) / oscura (1,1)) |\n"
-           "          l (localizar con el gris: r y hacia donde queda la esquina blanca).\n"
+           "          l (localizar con el gris: r y hacia donde queda la esquina blanca) |\n"
+           "          v / q (lineas D en vivo para la GUI / callar).\n"
            "          Boton A = m, boton B = %s (y paro)\n", B_A_LO_OSCURO ? "o" : "g");
 }
 
@@ -398,6 +384,8 @@ static void run_command(char *line) {
     case 'o': run_claro(true); break;
     case 'p': case 'w': case 'k': print_pose(line[0]); break;
     case 'l': locate(); break;
+    case 'v': live = true; break;
+    case 'q': live = false; break;
     case 'x': memset(&st, 0, sizeof st); printf("# estadisticas borradas\n"); break;
     default: help();
     }
@@ -426,12 +414,12 @@ int main(void) {
 
     char line[32];
     int len = 0;
-    uint32_t last_gray = 0;
+    uint32_t last_live = 0;
     while (true) {
         uint32_t now = to_ms_since_boot(get_absolute_time());
-        if (now - last_gray >= GRAY_MS) {
-            last_gray = now;
-            stream_gray();
+        if (live && now - last_live >= LIVE_MS) {
+            last_live = now;
+            print_live();
         }
         int ch = getchar_timeout_us(0);
         if (ch == '\r' || ch == '\n') {

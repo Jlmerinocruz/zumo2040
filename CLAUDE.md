@@ -60,7 +60,6 @@ JSON de la cámara: `{"timestamp", "board_detected", "markers":[{"id","x","y","a
 | 0x110 | WP_GOTO | Pico 2 W → Zumo | 1 | byte 0: waypoint destino 1–14, 0 = alto | — | — |
 | 0x111 | WP_STATUS | Zumo → Pico 2 W | 7 | byte 0: estado (0 espera, 1 en camino, 2 llegó, 3 rechazado, 4 detenido, 5 obstáculo, 6 esperando tono, 7 girando 180°) · byte 1: destino | byte 2: sentido (0 adelante, 1 atrás) · byte 3: largo adelante [cm] (hi) | byte 4: (lo) · bytes 5–6: largo atrás [cm] uint16 |
 | 0x112 | WP_TONE | Pico 2 W → Zumo | 1 | byte 0: tono del micrófono, 1 = 1250 Hz (adelante), 2 = 1750 Hz (atrás) | — | — |
-| 0x113 | GRAY_POS | Zumo (ZumoGrayLevel) → Pico 2 W | 7 | radio de los sensores [mm] int16 (0x7FFF = sin piso) | suma de los 5 sensores [µs] uint16 | β [0.1°] int16 (0x7FFF = no medido) · byte 6: bit 0 = radio en la tabla |
 
 CAN 2.0A (11 bits), **big-endian**, cristal de 8 MHz. Ejemplo real: x=0.176, y=0.079, ángulo=−69.0 → `00 B0 00 4F FD 4E`. Si se agregan mensajes nuevos, documentarlos en esta tabla y en el README.
 
