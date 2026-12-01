@@ -84,7 +84,7 @@ class App:
         self.info.pack(anchor="w", pady=(8, 0))
         tk.Button(panel, text="Medir ángulo (el Zumo avanza ~10 cm y regresa)", bg=GREEN, fg="white",
                   activebackground=GREEN_DARK, activeforeground="white", relief="flat",
-                  font=(FONT, 10, "bold"), command=lambda: self.send("l")).pack(fill="x", pady=(12, 0), ipady=4)
+                  font=(FONT, 10, "bold"), command=self.measure_beta).pack(fill="x", pady=(12, 0), ipady=4)
         tk.Label(panel, text="Amarillo = cámara (punto = sensores)\nMorado = lo que dicen los sensores",
                  bg=PANEL, fg=MUTED, justify="left", font=(FONT, 9)).pack(anchor="w", pady=(12, 0))
         self.draw_gradient()
@@ -134,6 +134,10 @@ class App:
                 self.ser.write((cmd + "\n").encode())
             except serial.SerialException as e:
                 self.serial_error = str(e)
+
+    def measure_beta(self):
+        self.zumo_last = "midiendo el ángulo..."
+        self.send("l")
 
     def close(self):
         self.send("q")
@@ -222,10 +226,6 @@ class App:
             self.where.configure(text="Fuera del degradado", fg=MUTED)
         elif not fresh:
             self.where.configure(text="Dentro del degradado\n(no llegan datos de los sensores)", fg=TEXT)
-            if self.serial_error:
-                lines.append("\n" + self.serial_error)
-            if self.zumo_last:
-                lines.append(f"\núltimo del Zumo: {self.zumo_last[:40]}")
         else:
             self.where.configure(text="Dentro del degradado", fg=GREEN_DARK)
             r_s, s_us, in_range = self.gray
@@ -247,6 +247,10 @@ class App:
                     px, py = self.px(ex, ey)
                     c.create_polygon(px, py - 9, px + 9, py, px, py + 9, px - 9, py, fill=SENS,
                                      outline="white", tags="vivo")
+        if self.serial_error:
+            lines.append("\n" + self.serial_error)
+        if self.zumo_last:
+            lines.append(f"\nZumo: {self.zumo_last[:44]}")
         self.info.configure(text="\n".join(lines))
         px, py = self.px(x, y)
         spx, spy = self.px(sx, sy)
