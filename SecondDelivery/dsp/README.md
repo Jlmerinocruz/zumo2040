@@ -24,6 +24,7 @@ Parte del avance de Agustín (`Oido_Agustin.c`, 22/11): ADC a 16 kHz exactos, lo
 cd SecondDelivery/dsp
 make test        # 12 PASS
 make graficas    # descarga factory1 y volvo de NoiseX-92, corre el banco y deja las figuras en figuras/
+./banco snr      # reporte PDS: -5, 0, 5 y 10 dB, sin filtro / FIR / IIR (snr.csv)
 ./banco tiempos  # µs por muestra, MAC y memoria de cada canal
 ./banco wav 1 0 campo1_0dB.wav   # tono 1 con los tres ruidos a SNR 0 dB (los de la GUI están en ../gui/audio/)
 ```
@@ -113,6 +114,20 @@ Ruido = AWGN + `factory1` + `volvo` de NoiseX-92, cada uno con un tercio de la p
 En ningún punto hubo comandos falsos. Sin filtro, la SNR estimada es la de toda la banda, y por eso se rechaza en cuanto la SNR baja de 0 dB (REQ-AUD-08). Los filtros dejan solo las bandas de los tonos, lo que da unos 18 dB de margen, y aguantan hasta −12.5 dB.
 
 ![Curva de estrés](figuras/curva_estres_snr.png)
+
+**Reporte del módulo PDS (`./banco snr`, 200 ensayos por punto, 100 de cada tono):** las cuatro SNR que pide la entrega final de Esquivel. La SNR de salida sale de filtrar por separado el tono y el ruido (el filtro es lineal); la atenuación del hueco es la del ruido entre 1400 y 1600 Hz, medida con la FFT (Hann de 512, por eso no llega a los −50/−58 dB de la respuesta calculada).
+
+| SNR de entrada | Canal | SNR de salida | Ventanas con tono aceptadas | Aciertos | Comandos falsos | Latencia |
+|---|---|---|---|---|---|---|
+| −5 dB | Sin filtro / FIR / IIR | −5.0 / 13.1 / 12.9 dB | 0 / 100 / 100 % | 0 / 100 / 100 % | 0 / 0 / 0 | — / 167 / 167 ms |
+| 0 dB | Sin filtro / FIR / IIR | 0.0 / 18.1 / 17.9 dB | 62.4 / 100 / 100 % | 78 / 100 / 100 % | 0 / 0 / 0 | 429 / 168 / 169 ms |
+| +5 dB | Sin filtro / FIR / IIR | 5.0 / 23.1 / 22.9 dB | 99.7 / 100 / 100 % | 100 / 100 / 100 % | 0 / 0 / 0 | 168 / 168 / 168 ms |
+| +10 dB | Sin filtro / FIR / IIR | 10.0 / 28.1 / 27.9 dB | 100 / 100 / 100 % | 100 / 100 / 100 % | 0 / 0 / 0 | 164 / 166 / 167 ms |
+
+La ganancia en SNR es la misma en las cuatro condiciones (18.1 dB el FIR y 17.9 dB el IIR) y el ruido del hueco baja 37.4 dB con el FIR y 40.4 dB con el IIR. Sin filtro, las ventanas rechazadas por SNR baja reinician la racha de 5, por eso a 0 dB la latencia sube a 429 ms.
+
+![Espectros a cuatro SNR](figuras/espectros_snr.png)
+![SNR de salida y aciertos](figuras/snr_salida_aciertos.png)
 
 **Benchmark** (MAC y memoria por canal; en la PC son µs por muestra de referencia, los de la Pico salen de las líneas `E,dsp_*`):
 

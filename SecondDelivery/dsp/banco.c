@@ -10,6 +10,8 @@
 //   ./banco respuesta            |H| de FIR e IIR de 0 a 8 kHz (respuesta.csv)
 //   ./banco espectro [snr] [t]   FFT antes/después y ganancia en SNR (espectro.csv); t = 1 o 2
 //   ./banco estres [ensayos]     tasa de acierto de +10 a -25 dB, sin filtro/FIR/IIR (estres.csv)
+//   ./banco snr [ensayos]        reporte PDS a -5, 0, 5 y 10 dB: SNR de salida, aciertos, veredictos
+//                                de las ventanas y latencia (snr.csv) y espectros (espectros_snr.csv)
 //   ./banco tiempos              µs por muestra de cada canal en esta PC
 //   ./banco wav <tono> <snr> <archivo.wav>   audio para reproducir en el laboratorio
 //
@@ -206,34 +208,56 @@ static void filtrar(filtro_t filtro, const float *x, float *y, int n) {
     for (int i = 0; i < n; i++) y[i] = canal_filtrar(&c, x[i]);
 }
 
-static void espectro(double snr_db, int tono) {
-    enum { N = 4 * FS };
+// 4 s de tono + ruido a snr_db. Llena los espectros e[0] limpia, e[1] contaminada,
+// e[2] FIR, e[3] IIR, la SNR de salida de cada canal (snr_out[0] = sin filtro) y la
+// atenuación del ruido en el hueco entre tonos (1400-1600 Hz), medida con la FFT.
+#define ESPECTRO_N (4 * FS)
+static void espectro_calc(double snr_db, int tono, uint64_t semilla, double e[4][TONOS_VENTANA / 2 + 1],
+                          double snr_out[FILTRO_COUNT], double hueco_db[FILTRO_COUNT]) {
+    enum { N = ESPECTRO_N };
     ruido_t r;
-    ruido_init(&r, 1);
+    ruido_init(&r, semilla);
     float *s = limpia(tono, N);
     double ps = senal_potencia(s, N);
     float *ru = calloc(N, sizeof(float)), *x = malloc(sizeof(float) * N);
     ruido_sumar(&r, ru, N, ps / pow(10.0, snr_db / 10.0));
     for (int i = 0; i < N; i++) x[i] = s[i] + ru[i];
 
-    static double e[5][TONOS_VENTANA / 2 + 1];
+    static double er[FILTRO_COUNT][TONOS_VENTANA / 2 + 1];   // solo ruido, por canal
     float *y = malloc(sizeof(float) * N), *ys = malloc(sizeof(float) * N), *yr = malloc(sizeof(float) * N);
     espectro_db(s, N, e[0]);
     espectro_db(x, N, e[1]);
-    printf("SNR de entrada %.1f dB (tono %.0f Hz, ruido AWGN + %s + %s)\n", snr_db,
-           TONOS_HZ[tono], getenv("RUIDO1") ? getenv("RUIDO1") : "factory1",
-           getenv("RUIDO2") ? getenv("RUIDO2") : "volvo");
+    espectro_db(ru, N, er[FILTRO_NINGUNO]);
+    snr_out[FILTRO_NINGUNO] = snr_db;
     for (int f = FILTRO_FIR; f <= FILTRO_IIR; f++) {
         filtrar((filtro_t)f, x, y, N);
         espectro_db(y, N, e[f + 1]);
         // Por linealidad, la salida es filtro(limpia) + filtro(ruido): SNR exacta de salida.
         filtrar((filtro_t)f, s, ys, N);
         filtrar((filtro_t)f, ru, yr, N);
+        espectro_db(yr, N, er[f]);
         int skip = FS / 4;   // sin el transitorio inicial
-        double so = senal_potencia(ys + skip, N - skip), no = senal_potencia(yr + skip, N - skip);
-        printf("  %s: SNR de salida %.1f dB (ganancia %.1f dB)\n", FILTRO_NOMBRE[f],
-               10.0 * log10(so / no), 10.0 * log10(so / no) - snr_db);
+        snr_out[f] = 10.0 * log10(senal_potencia(ys + skip, N - skip) / senal_potencia(yr + skip, N - skip));
     }
+    double p[FILTRO_COUNT] = { 0 };
+    for (int f = 0; f < FILTRO_COUNT; f++)
+        for (int k = 0; k <= TONOS_VENTANA / 2; k++) {
+            double hz = k * TONOS_FS_HZ / TONOS_VENTANA;
+            if (hz >= 1400.0 && hz <= 1600.0) p[f] += pow(10.0, er[f][k] / 10.0);
+        }
+    for (int f = 0; f < FILTRO_COUNT; f++) hueco_db[f] = 10.0 * log10(p[FILTRO_NINGUNO] / p[f]);
+    free(s); free(ru); free(x); free(y); free(ys); free(yr);
+}
+
+static void espectro(double snr_db, int tono) {
+    static double e[4][TONOS_VENTANA / 2 + 1];
+    double so[FILTRO_COUNT], hueco[FILTRO_COUNT];
+    espectro_calc(snr_db, tono, 1, e, so, hueco);
+    printf("SNR de entrada %.1f dB (tono %.0f Hz, ruido AWGN + %s + %s)\n", snr_db,
+           TONOS_HZ[tono], getenv("RUIDO1") ? getenv("RUIDO1") : "factory1",
+           getenv("RUIDO2") ? getenv("RUIDO2") : "volvo");
+    for (int f = FILTRO_FIR; f <= FILTRO_IIR; f++)
+        printf("  %s: SNR de salida %.1f dB (ganancia %.1f dB)\n", FILTRO_NOMBRE[f], so[f], so[f] - snr_db);
     FILE *o = abrir("espectro.csv");
     fprintf(o, "hz,limpia_db,contaminada_db,fir_db,iir_db\n");
     for (int k = 0; k <= TONOS_VENTANA / 2; k++)
@@ -246,7 +270,16 @@ static void espectro(double snr_db, int tono) {
 // Un ensayo: calibración con ruido (0.8 s), 1 s de ruido, 1 s de tono + ruido, 1 s de
 // ruido. Acierto = exactamente un comando, el correcto, durante el tono o hasta 6
 // ventanas después; falso = cualquier comando en los tramos de solo ruido o equivocado.
-static void ensayo(ruido_t *r, double snr_db, int tono, int *acierto, int *falso) {
+// También cuenta el veredicto y la SNR estimada de las ventanas que caen completas
+// dentro del tono, y la latencia del comando desde que empieza el tono.
+typedef struct {
+    int acierto, falso;
+    int ventanas, veredicto[VENTANA_TONO + 1];
+    double snr_est_db, latencia_ms;
+    int comandos;
+} conteo_t;
+
+static void ensayo(ruido_t *r, double snr_db, int tono, conteo_t cnt[FILTRO_COUNT]) {
     enum { CAL = TONOS_CAL_VENTANAS * TONOS_VENTANA, SEGM = 32 * TONOS_VENTANA, N = CAL + 3 * SEGM };
     static float x[N];
     memset(x, 0, sizeof x);
@@ -261,13 +294,24 @@ static void ensayo(ruido_t *r, double snr_db, int tono, int *acierto, int *falso
         int buenos = 0, malos = 0;
         ventana_t v;
         for (int i = 0; i < N; i++) {
-            if (!canal_muestra(&c, x[i], &v) || v.comando < 0) continue;
+            if (!canal_muestra(&c, x[i], &v)) continue;
+            if (i - TONOS_VENTANA >= ini && i < ini + SEGM) {
+                cnt[f].ventanas++;
+                cnt[f].veredicto[v.veredicto]++;
+                cnt[f].snr_est_db += v.snr_db;
+            }
+            if (v.comando < 0) continue;
             int en_tono = i >= ini && i < ini + SEGM + (TONOS_CONFIRMAR + 1) * TONOS_VENTANA;
-            if (en_tono && v.comando == tono) buenos++;
-            else malos++;
+            if (en_tono && v.comando == tono) {
+                buenos++;
+                cnt[f].latencia_ms += (i - ini) * 1000.0 / FS;
+                cnt[f].comandos++;
+            } else {
+                malos++;
+            }
         }
-        acierto[f] += (buenos == 1 && malos == 0);
-        falso[f] += malos;
+        cnt[f].acierto += (buenos == 1 && malos == 0);
+        cnt[f].falso += malos;
     }
 }
 
@@ -278,17 +322,64 @@ static void estres(int ensayos) {
     fprintf(o, "snr_db,acierto_sin_filtro,acierto_fir,acierto_iir,falsos_sin_filtro,falsos_fir,falsos_iir\n");
     printf("SNR dB | acierto %% sin filtro / FIR / IIR | comandos falsos (de %d ensayos)\n", ensayos);
     for (double snr = 10.0; snr >= -25.0; snr -= 2.5) {
-        int ac[FILTRO_COUNT] = { 0 }, fa[FILTRO_COUNT] = { 0 };
-        for (int e = 0; e < ensayos; e++) ensayo(&r, snr, e % TONOS_COUNT, ac, fa);
+        conteo_t c[FILTRO_COUNT] = { 0 };
+        for (int e = 0; e < ensayos; e++) ensayo(&r, snr, e % TONOS_COUNT, c);
         fprintf(o, "%.1f", snr);
-        for (int f = 0; f < FILTRO_COUNT; f++) fprintf(o, ",%.1f", 100.0 * ac[f] / ensayos);
-        for (int f = 0; f < FILTRO_COUNT; f++) fprintf(o, ",%d", fa[f]);
+        for (int f = 0; f < FILTRO_COUNT; f++) fprintf(o, ",%.1f", 100.0 * c[f].acierto / ensayos);
+        for (int f = 0; f < FILTRO_COUNT; f++) fprintf(o, ",%d", c[f].falso);
         fprintf(o, "\n");
-        printf("%6.1f | %5.1f %5.1f %5.1f | %d %d %d\n", snr, 100.0 * ac[0] / ensayos,
-               100.0 * ac[1] / ensayos, 100.0 * ac[2] / ensayos, fa[0], fa[1], fa[2]);
+        printf("%6.1f | %5.1f %5.1f %5.1f | %d %d %d\n", snr, 100.0 * c[0].acierto / ensayos,
+               100.0 * c[1].acierto / ensayos, 100.0 * c[2].acierto / ensayos, c[0].falso, c[1].falso,
+               c[2].falso);
     }
     fclose(o);
     printf("escrito estres.csv\n");
+}
+
+// Reporte del módulo PDS: las cuatro SNR que pide la entrega (-5, 0, 5 y 10 dB).
+// SNR de salida y espectros con los dos tonos (se promedian); aciertos, veredictos,
+// SNR estimada y latencia con `ensayos` ensayos por punto, mitad de cada tono.
+static void snr(int ensayos) {
+    static const double SNRS[] = { -5.0, 0.0, 5.0, 10.0 };
+    static double e[4][TONOS_VENTANA / 2 + 1];
+    FILE *oe = abrir("espectros_snr.csv"), *o = abrir("snr.csv");
+    fprintf(oe, "snr_db,tono_hz,hz,contaminada_db,fir_db,iir_db\n");
+    fprintf(o, "snr_db,canal,snr_salida_db,ganancia_db,atenuacion_hueco_db,acierto_pct,falsos,"
+               "ventanas_tono_pct,ventanas_snr_baja_pct,ventanas_ambiguas_pct,ventanas_nada_pct,"
+               "snr_estimada_db,latencia_ms\n");
+    printf("SNR dB | canal | SNR salida | aciertos | ventanas aceptadas | falsos | latencia\n");
+    for (int k = 0; k < 4; k++) {
+        double so[FILTRO_COUNT] = { 0 }, hueco[FILTRO_COUNT] = { 0 };
+        for (int t = 0; t < TONOS_COUNT; t++) {
+            double so_t[FILTRO_COUNT], hueco_t[FILTRO_COUNT];
+            espectro_calc(SNRS[k], t, 11 + t, e, so_t, hueco_t);
+            for (int f = 0; f < FILTRO_COUNT; f++) {
+                so[f] += so_t[f] / TONOS_COUNT;
+                hueco[f] += hueco_t[f] / TONOS_COUNT;
+            }
+            for (int b = 0; b <= TONOS_VENTANA / 2; b++)
+                fprintf(oe, "%.0f,%.0f,%.2f,%.2f,%.2f,%.2f\n", SNRS[k], TONOS_HZ[t],
+                        b * TONOS_FS_HZ / TONOS_VENTANA, e[1][b], e[2][b], e[3][b]);
+        }
+        ruido_t r;
+        ruido_init(&r, 100 + k);
+        conteo_t c[FILTRO_COUNT] = { 0 };
+        for (int n = 0; n < ensayos; n++) ensayo(&r, SNRS[k], n % TONOS_COUNT, c);
+        for (int f = 0; f < FILTRO_COUNT; f++) {
+            double v = c[f].ventanas, lat = c[f].comandos ? c[f].latencia_ms / c[f].comandos : NAN;
+            fprintf(o, "%.0f,%s,%.2f,%.2f,%.2f,%.1f,%d,%.1f,%.1f,%.1f,%.1f,%.2f,%.1f\n", SNRS[k],
+                    FILTRO_NOMBRE[f], so[f], so[f] - SNRS[k], hueco[f], 100.0 * c[f].acierto / ensayos,
+                    c[f].falso, 100.0 * c[f].veredicto[VENTANA_TONO] / v,
+                    100.0 * c[f].veredicto[VENTANA_SNR_BAJA] / v, 100.0 * c[f].veredicto[VENTANA_AMBIGUA] / v,
+                    100.0 * c[f].veredicto[VENTANA_NADA] / v, c[f].snr_est_db / v, lat);
+            printf("%6.0f | %-10s | %6.1f dB | %5.1f %% | %5.1f %% | %d | %.0f ms\n", SNRS[k],
+                   FILTRO_NOMBRE[f], so[f], 100.0 * c[f].acierto / ensayos,
+                   100.0 * c[f].veredicto[VENTANA_TONO] / v, c[f].falso, lat);
+        }
+    }
+    fclose(o);
+    fclose(oe);
+    printf("escrito snr.csv y espectros_snr.csv\n");
 }
 
 static double ahora_s(void) {
@@ -358,11 +449,12 @@ int main(int argc, char **argv) {
     else if (!strcmp(cmd, "espectro"))
         espectro(argc > 2 ? atof(argv[2]) : 0.0, argc > 3 ? atoi(argv[3]) - 1 : 0);
     else if (!strcmp(cmd, "estres")) estres(argc > 2 ? atoi(argv[2]) : 40);
+    else if (!strcmp(cmd, "snr")) snr(argc > 2 ? atoi(argv[2]) : 200);
     else if (!strcmp(cmd, "tiempos")) tiempos();
     else if (!strcmp(cmd, "wav") && argc == 5) wav(atoi(argv[2]) - 1, atof(argv[3]), argv[4]);
     else {
         fprintf(stderr, "uso: banco coef | respuesta | espectro [snr] [tono] | estres [ensayos] | "
-                        "tiempos | wav <tono 1|2> <snr> <archivo.wav>\n");
+                        "snr [ensayos] | tiempos | wav <tono 1|2> <snr> <archivo.wav>\n");
         return 2;
     }
     return 0;
