@@ -2,6 +2,7 @@
 #   make test       -> pruebas unitarias (PASS/FAIL)
 #   make ruidos     -> descarga los dos ruidos de NoiseX-92 (factory1 y volvo)
 #   make graficas   -> corre el banco y hace las figuras del reporte en figuras/
+#                      (incluye ./banco snr: el reporte PDS a -5, 0, 5 y 10 dB)
 NOISEX := https://raw.githubusercontent.com/speechdnn/Noises/master/NoiseX-92
 DSP := tonos.c tonos.h senal.c senal.h
 CFLAGS := -O2 -Wall -Wextra
@@ -17,7 +18,7 @@ ruidos/%.wav:
 	curl -sSfL -o $@ $(NOISEX)/$*.wav
 ruidos: ruidos/factory1.wav ruidos/volvo.wav
 graficas: banco ruidos
-	./banco coef && ./banco respuesta && ./banco espectro 0 1 && ./banco estres
+	./banco coef && ./banco respuesta && ./banco espectro 0 1 && ./banco estres && ./banco snr
 	uv run graficas.py
 clean:
 	rm -f test_tonos banco *.csv

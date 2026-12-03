@@ -140,11 +140,68 @@ def fft_pico(log):
     fig.savefig(FIG / f"{Path(log).stem}.png", dpi=150)
 
 
+NOMBRE = {"sin_filtro": "Sin filtro", "fir": "FIR multibanda", "iir": "Banco IIR"}
+SNRS = (-5, 0, 5, 10)
+
+
+def espectros_snr():
+    """FFT contaminada vs. FIR vs. IIR a -5, 0, 5 y 10 dB (tono de 1250 Hz)."""
+    with open(AQUI / "espectros_snr.csv", newline="") as f:
+        filas = [r for r in csv.DictReader(f) if r["tono_hz"] == "1250"]
+    fig, ejes = plt.subplots(2, 2, figsize=(7.2, 4.6), sharex=True, sharey=True)
+    for ax, snr in zip(ejes.flat, SNRS):
+        rr = [r for r in filas if float(r["snr_db"]) == snr and float(r["hz"]) <= 3000]
+        hz = [float(r["hz"]) for r in rr]
+        for col, k, nombre in (("contaminada_db", "sin_filtro", "Contaminada (sin filtro)"),
+                               ("fir_db", "fir", NOMBRE["fir"]), ("iir_db", "iir", NOMBRE["iir"])):
+            ax.plot(hz, [float(r[col]) for r in rr], color=COLOR[k], lw=1.2, label=nombre)
+        marcar_tonos(ax)
+        ax.axvspan(1400, 1600, color="#eeeeee", zorder=0)
+        ax.set_title(f"SNR de entrada {snr:+d} dB" if snr else "SNR de entrada 0 dB", fontsize=9)
+        ax.set_ylim(-110, 30)
+        ax.grid(alpha=0.3)
+    for ax in ejes[1]:
+        ax.set_xlabel("Frecuencia (Hz)")
+    for ax in ejes[:, 0]:
+        ax.set_ylabel("Magnitud (dB)")
+    fig.legend(*ejes[0, 0].get_legend_handles_labels(), loc="upper center", ncol=3, frameon=False)
+    fig.tight_layout(rect=(0, 0, 1, 0.94))
+    fig.savefig(FIG / "espectros_snr.png", dpi=200)
+
+
+def snr():
+    """SNR a la salida del filtro y aciertos a -5, 0, 5 y 10 dB."""
+    with open(AQUI / "snr.csv", newline="") as f:
+        filas = list(csv.DictReader(f))
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(7.2, 2.9))
+    ancho = 1.2
+    for i, k in enumerate(("sin_filtro", "fir", "iir")):
+        rr = [r for r in filas if r["canal"] == k]
+        a1.plot(SNRS, [float(r["snr_salida_db"]) for r in rr], "o-", color=COLOR[k], lw=2, label=NOMBRE[k])
+        x = [s + (i - 1) * (ancho + 0.15) for s in SNRS]
+        y = [float(r["acierto_pct"]) for r in rr]
+        a2.bar(x, y, width=ancho, color=COLOR[k], zorder=3)
+        for xi, yi in zip(x, y):
+            if yi < 100:
+                a2.text(xi, yi + 2, f"{yi:.0f}", ha="center", fontsize=7.5)
+    a1.axhline(0, color="k", lw=0.8, ls="--")
+    a1.text(10, -1, "mínimo de validación (0 dB)", ha="right", va="top", fontsize=7.5, color="#555")
+    a1.set(xticks=SNRS, xlabel="SNR de entrada (dB)", ylabel="SNR a la salida del filtro (dB)")
+    a1.set_title("a) SNR después del filtro", fontsize=9)
+    a2.set(xticks=SNRS, xlabel="SNR de entrada (dB)", ylabel="Comandos correctos (%)", ylim=(0, 108))
+    a2.set_title("b) Detección correcta", fontsize=9)
+    for ax in (a1, a2):
+        ax.grid(alpha=0.3)
+    fig.legend(*a1.get_legend_handles_labels(), loc="upper center", ncol=3, frameon=False)
+    fig.tight_layout(rect=(0, 0, 1, 0.9))
+    fig.savefig(FIG / "snr_salida_aciertos.png", dpi=200)
+
+
 if __name__ == "__main__":
     FIG.mkdir(exist_ok=True)
     if len(sys.argv) > 1:
         fft_pico(sys.argv[1])
     else:
-        for f in (respuesta, polos_ceros, espectro, estres, coeficientes):
+        for f in (respuesta, polos_ceros, espectro, estres, coeficientes, espectros_snr, snr):
             f()
     print(f"figuras en {FIG}")
